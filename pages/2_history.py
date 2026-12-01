@@ -463,7 +463,6 @@ def _render_document_generation_panel(
                     st.session_state.get("local_model_name"),
                 )
                 extra_kwargs = {
-                    "model_override": st.session_state.get("model_override", ""),
                     "skip_guard": True,
                 }
                 if doc_type == "Interview Prep":
@@ -490,7 +489,6 @@ def _render_document_generation_panel(
                             api_key=st.session_state.get("user_api_key"),
                             local_base_url=st.session_state.get("local_base_url", ""),
                             local_model_name=st.session_state.get("local_model_name", ""),
-                            model_override=st.session_state.get("model_override", ""),
                             skip_guard=True,
                         )
                         if audit_res.revised_document and len(audit_res.revised_document.strip()) > 50:
@@ -556,7 +554,6 @@ def _render_document_audit_section(
                             api_key=st.session_state.get("user_api_key"),
                             local_base_url=st.session_state.get("local_base_url", ""),
                             local_model_name=st.session_state.get("local_model_name", ""),
-                            model_override=st.session_state.get("model_override", ""),
                             skip_guard=True,
                         )
                         audit_md = format_audit_report_markdown(audit_res, doc_label=doc_type)

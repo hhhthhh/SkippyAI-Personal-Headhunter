@@ -16,6 +16,10 @@ from database import (
     load_user_profile,
     get_setting,
     set_setting,
+    load_resumes_db,
+    save_resumes_db,
+    load_prompt_presets_db,
+    save_prompt_presets_db,
     is_onboarding_completed,
     mark_onboarding_completed,
 )
@@ -24,8 +28,11 @@ from evaluator import test_ai_connection
 
 ENV_FILE = ".env"
 RESUMES_FILE = "resumes.json"
+PROMPT_PRESETS_FILE = "prompt_presets.json"
+PROMPT_PRESETS_TEMPLATE_FILE = "prompt_presets.template.json"
 CUSTOM_PROMPT_FILE = "custom_prompt.txt"
 CUSTOM_USER_PROMPT_FILE = "custom_user_prompt.txt"
+CUSTOM_USER_PROMPT_SETTING = "custom_user_prompt"
 CUSTOM_PROMPT_TEMPLATE_FILE = "custom_prompt.template.txt"
 PROMPT_MODE_SETTING = "prompt_mode"
 PROMPT_MODE_COMPASS = "compass"
@@ -86,6 +93,12 @@ def render_help_content():
         "- **🔗 Extension Inbox:** Right-click any LinkedIn listing with the Skippy browser extension to queue it into **Extension Inbox** and evaluate in the background.\n"
         "- **🛡️ Job Text Safety Shield:** All scraped and pasted postings are deterministically sanitized to strip hidden HTML, invisible Unicode characters, and prompt-injection lines before reaching your AI."
     )
+    st.markdown("---")
+    st.markdown("**💾 Portable Backups & Version Upgrades**")
+    st.markdown(
+        "- **1-Click `.zip` Backups:** Click **💾 Backup & Restore** in the sidebar to download a portable `.zip` containing your evaluated jobs, saved documents, resumes, prompt presets, Career Compass profile, and extension inbox.\n"
+        "- **Upgrade Without Starting Over:** On any newer version of Skippy, restore your `.zip` directly from **Onboarding Step 1** or from the sidebar **💾 Backup & Restore** modal (**Merge** keeps existing data; **Replace** restores a clean snapshot). Local login credentials stay protected and are never overwritten."
+    )
 
 def render_help_section(in_sidebar=True):
     if in_sidebar:
@@ -96,7 +109,11 @@ def render_help_section(in_sidebar=True):
             render_help_content()
 
 def load_resumes() -> dict[str, str]:
-    """Loads all named resumes from `resumes.json`, migrating `resume.md` automatically if needed."""
+    """Loads named resumes canonically from SQLite, auto-migrating `resumes.json` or `resume.md` on first run."""
+    db_resumes = load_resumes_db()
+    if db_resumes:
+        return db_resumes
+
     resumes: dict[str, str] = {}
     if os.path.exists(RESUMES_FILE):
         secure_file_permissions(RESUMES_FILE)
@@ -104,7 +121,7 @@ def load_resumes() -> dict[str, str]:
             with open(RESUMES_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 if isinstance(data, dict):
-                    resumes = {str(k): str(v) for k, v in data.items() if str(v).strip()}
+                    resumes = {str(k).strip(): str(v) for k, v in data.items() if str(k).strip() and str(v).strip()}
         except Exception:
             resumes = {}
 
@@ -115,17 +132,24 @@ def load_resumes() -> dict[str, str]:
                 default_md = f.read().strip()
                 if default_md:
                     resumes["Master Resume"] = default_md
-                    save_resumes(resumes)
         except Exception:
             pass
+
+    if resumes:
+        save_resumes(resumes)
 
     return resumes
 
 
 def save_resumes(resumes_dict: dict[str, str]):
-    """Persists the multi-resume dictionary to `resumes.json` (0600) and syncs the primary resume to `resume.md`."""
-    clean_dict = {str(k).strip(): str(v) for k, v in resumes_dict.items() if str(k).strip()}
-    atomic_write_json(RESUMES_FILE, clean_dict, indent=2)
+    """Persists the multi-resume dictionary canonically to SQLite and mirrors `resumes.json` and `resume.md`."""
+    clean_dict = {str(k).strip(): str(v) for k, v in (resumes_dict or {}).items() if str(k).strip() and str(v).strip()}
+    save_resumes_db(clean_dict)
+
+    try:
+        atomic_write_json(RESUMES_FILE, clean_dict, indent=2)
+    except OSError:
+        pass
 
     # Keep resume.md synced with the first resume for backward compatibility
     if clean_dict:
@@ -134,6 +158,47 @@ def save_resumes(resumes_dict: dict[str, str]):
             atomic_write_text("resume.md", first_val)
         except OSError:
             pass
+
+
+def load_prompt_presets(default_presets: dict[str, str] | None = None) -> dict[str, str]:
+    """Loads saved prompt presets canonically from SQLite, auto-migrating `prompt_presets.json` on first run."""
+    db_presets = load_prompt_presets_db()
+    if db_presets:
+        return db_presets
+
+    if os.path.exists(PROMPT_PRESETS_FILE):
+        secure_file_permissions(PROMPT_PRESETS_FILE)
+        try:
+            with open(PROMPT_PRESETS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict) and data:
+                    clean = {str(k).strip(): str(v or "") for k, v in data.items() if str(k).strip()}
+                    if clean:
+                        save_prompt_presets(clean)
+                        return clean
+        except Exception:
+            pass
+
+    if os.path.exists(PROMPT_PRESETS_TEMPLATE_FILE):
+        try:
+            with open(PROMPT_PRESETS_TEMPLATE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict) and data:
+                    return {str(k).strip(): str(v or "") for k, v in data.items() if str(k).strip()}
+        except Exception:
+            pass
+
+    return dict(default_presets or {})
+
+
+def save_prompt_presets(presets_data: dict[str, str]) -> None:
+    """Persists saved prompt presets canonically to SQLite and mirrors `prompt_presets.json`."""
+    clean = {str(k).strip(): str(v or "") for k, v in (presets_data or {}).items() if str(k).strip()}
+    save_prompt_presets_db(clean)
+    try:
+        atomic_write_json(PROMPT_PRESETS_FILE, clean, indent=4)
+    except OSError:
+        pass
 
 
 def extract_text_from_uploaded_resume(uploaded_file) -> str:
@@ -260,56 +325,60 @@ def render_resume_selector(key_suffix: str = "main", in_sidebar: bool = False) -
 
 
 def load_custom_user_prompt() -> str:
-    """Loads the user's custom prompt from custom_user_prompt.txt, seeding it intelligently if missing."""
+    """Loads the user's custom prompt canonically from SQLite, auto-migrating from custom_user_prompt.txt if needed."""
+    db_prompt = get_setting(CUSTOM_USER_PROMPT_SETTING, "").strip()
+    if db_prompt:
+        return db_prompt
+
+    resolved = ""
     if os.path.exists(CUSTOM_USER_PROMPT_FILE):
         try:
             with open(CUSTOM_USER_PROMPT_FILE, "r", encoding="utf-8") as f:
                 content = f.read().strip()
                 if content:
-                    return content
+                    resolved = content
         except Exception:
             pass
 
-    # If custom_user_prompt.txt is missing, seed it
-    default_text = ""
-    compass_prompt = ""
-    profile = load_user_profile()
-    if profile:
-        compass_prompt = (profile.get("adapted_prompt") or "").strip()
+    if not resolved:
+        compass_prompt = ""
+        profile = load_user_profile()
+        if profile:
+            compass_prompt = (profile.get("adapted_prompt") or "").strip()
 
-    # If custom_prompt.txt exists and is distinct from the compass prompt, preserve it
-    if os.path.exists(CUSTOM_PROMPT_FILE):
-        try:
-            with open(CUSTOM_PROMPT_FILE, "r", encoding="utf-8") as f:
-                disk_prompt = f.read().strip()
-                if disk_prompt and (not compass_prompt or disk_prompt != compass_prompt):
-                    default_text = disk_prompt
-        except Exception:
-            pass
+        # If custom_prompt.txt exists and is distinct from the compass prompt, preserve it
+        if os.path.exists(CUSTOM_PROMPT_FILE):
+            try:
+                with open(CUSTOM_PROMPT_FILE, "r", encoding="utf-8") as f:
+                    disk_prompt = f.read().strip()
+                    if disk_prompt and (not compass_prompt or disk_prompt != compass_prompt):
+                        resolved = disk_prompt
+            except Exception:
+                pass
 
-    if not default_text and os.path.exists(CUSTOM_PROMPT_TEMPLATE_FILE):
+    if not resolved and os.path.exists(CUSTOM_PROMPT_TEMPLATE_FILE):
         try:
             with open(CUSTOM_PROMPT_TEMPLATE_FILE, "r", encoding="utf-8") as f:
-                default_text = f.read().strip()
+                resolved = f.read().strip()
         except Exception:
             pass
 
-    if not default_text:
-        default_text = "You are an advanced automated job-matching engine and career evaluator configured to assess candidate qualifications against job descriptions."
+    if not resolved:
+        resolved = "You are an advanced automated job-matching engine and career evaluator configured to assess candidate qualifications against job descriptions."
 
-    try:
-        atomic_write_text(CUSTOM_USER_PROMPT_FILE, default_text)
-    except Exception:
-        pass
-
-    return default_text
+    save_custom_user_prompt(resolved)
+    return resolved
 
 
 def save_custom_user_prompt(prompt_text: str) -> None:
-    """Persists the user's custom prompt to custom_user_prompt.txt."""
+    """Persists the user's custom prompt canonically to SQLite and mirrors custom_user_prompt.txt."""
     clean_text = str(prompt_text or "").strip()
     if clean_text:
-        atomic_write_text(CUSTOM_USER_PROMPT_FILE, clean_text)
+        set_setting(CUSTOM_USER_PROMPT_SETTING, clean_text)
+        try:
+            atomic_write_text(CUSTOM_USER_PROMPT_FILE, clean_text)
+        except OSError:
+            pass
 
 
 def load_compass_prompt() -> str:
@@ -532,9 +601,6 @@ def initialize_core_state():
     if "local_model_name" not in st.session_state:
         st.session_state["local_model_name"] = get_setting("local_model_name", "llama3")
 
-    if "model_override" not in st.session_state:
-        st.session_state["model_override"] = get_setting("model_override", "")
-
     # 4. Load API Key from disk BEFORE the gatekeeper checks it
     if "user_api_key" not in st.session_state or not st.session_state.user_api_key:
         st.session_state.user_api_key = load_local_config()
@@ -600,7 +666,6 @@ def start_scraper_evaluations(items: list) -> None:
         api_key=api_key,
         local_base_url=st.session_state.get("local_base_url", ""),
         local_model_name=st.session_state.get("local_model_name", ""),
-        model_override=st.session_state.get("model_override", ""),
         source="Scraper",
         matched_resumes=", ".join(chosen_resumes),
     )
@@ -1154,6 +1219,210 @@ def inject_interactive_hover_halo_effects():
     )
 
 
+def _refresh_session_state_after_restore(restored_summary: dict) -> None:
+    """Clears stale session caches after a backup restore while keeping authentication intact."""
+    stale_exact_keys = {
+        "resumes_vault",
+        "selected_resumes",
+        "resume_text",
+        "user_profile",
+        "model_choice",
+        "sb_model_choice_select",
+        "onboarding_model_choice_select",
+        "local_base_url",
+        "local_model_name",
+        "sb_local_base_url",
+        "sb_local_model_name",
+        "prompt_mode",
+        "sb_prompt_mode",
+        "system_instructions",
+        "custom_prompt",
+        "preset_selector",
+        "prompt_editor_text",
+        "temp_api_key_input",
+        "user_api_key",
+        "quick_start_dismissed",
+        "show_quick_start",
+        "quiz_onboarding_skipped",
+        "gallery_pdf_cache",
+        "completion_batch",
+        "latest_batch_info",
+    }
+    for key in list(st.session_state.keys()):
+        if key == "authenticated" or key.startswith("auth_"):
+            continue
+        if key in stale_exact_keys or key.startswith("resume_multiselect_"):
+            st.session_state.pop(key, None)
+
+    st.cache_data.clear()
+    initialize_core_state()
+
+    jobs_total = restored_summary.get("jobs_imported", 0) + restored_summary.get("jobs_merged", 0)
+    resumes_n = restored_summary.get("resumes_imported", 0)
+    st.session_state["_backup_restore_toast"] = (
+        f"Restored {jobs_total} jobs and {resumes_n} resume(s) ({restored_summary.get('mode', 'merge')} mode)."
+    )
+
+
+def _render_restore_panel(key_prefix: str, is_onboarding: bool = False) -> None:
+    """Shared backup upload, integrity preview, and atomic restore controls."""
+    import backup_manager
+
+    if pipeline_manager.is_running:
+        st.warning(
+            "⏳ A background evaluation pipeline is currently running. Wait for it to finish before restoring a backup."
+        )
+        return
+
+    uploaded = st.file_uploader(
+        "Select Skippy Backup (.zip)",
+        type=["zip"],
+        key=f"{key_prefix}_uploader",
+        help="Upload a .zip backup created with Skippy's Backup & Restore tool.",
+    )
+    if uploaded is None:
+        return
+
+    zip_bytes = uploaded.getvalue()
+    try:
+        preview = backup_manager.inspect_backup_zip(zip_bytes)
+    except ValueError as exc:
+        st.error(f"❌ Invalid backup file: {exc}")
+        return
+
+    counts = preview["counts"]
+    created_label = (preview.get("created_at") or "Unknown date").replace("T", " ")
+    st.success(f"✅ Valid Skippy Backup verified (`{created_label}` · schema v{preview.get('schema_version', 1)})")
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Evaluated Jobs", counts["jobs"])
+    c2.metric("Saved Docs", counts["saved_docs_jobs"])
+    c3.metric("Resumes", counts["resumes"])
+    c4.metric("Presets", counts["prompt_presets"])
+
+    detail_bits = [
+        f"Career Profile: **{'Yes' if counts['has_user_profile'] else 'No'}**",
+        f"Search Queue: **{counts['scraper_results']}**",
+        f"Extension Inbox: **{counts['inbox_jobs']}**",
+        f"Secrets Included: **{'Yes' if preview['includes_secrets'] else 'No'}**",
+    ]
+    st.caption(" · ".join(detail_bits))
+
+    mode_options = ["Merge (Keep Existing)", "Replace Everything"]
+    default_mode = "Replace Everything" if is_onboarding else "Merge (Keep Existing)"
+    selected_label = st.segmented_control(
+        "Restore Mode",
+        options=mode_options,
+        default=default_mode,
+        key=f"{key_prefix}_mode",
+        help="Merge preserves your current data and adds missing items/documents. Replace wipes current user data tables first.",
+    )
+    if selected_label is None:
+        selected_label = default_mode
+    mode_key = "replace" if "Replace" in selected_label else "merge"
+
+    needs_confirm = False
+    confirm_replace = True
+    if mode_key == "replace":
+        current_summary = backup_manager.get_current_data_summary()
+        has_existing = (
+            current_summary["jobs_count"] > 0
+            or current_summary["resumes_count"] > 0
+            or current_summary["has_user_profile"]
+        )
+        if has_existing and not is_onboarding:
+            needs_confirm = True
+            st.warning(
+                "⚠️ **Replace Everything** overwrites your current local jobs, generated documents, resumes, presets, settings, and inbox. "
+                "Your login username and password stay untouched."
+            )
+            confirm_replace = st.checkbox(
+                "I understand this will overwrite my current local Skippy data (login credentials are kept safe).",
+                key=f"{key_prefix}_confirm_replace",
+            )
+
+    restore_secrets = False
+    if preview["includes_secrets"]:
+        restore_secrets = st.checkbox(
+            "Also restore API key & extension webhook token from this backup",
+            value=is_onboarding,
+            key=f"{key_prefix}_restore_secrets",
+        )
+
+    if st.button(
+        "♻️ Restore Backup Now",
+        type="primary",
+        width="stretch",
+        disabled=(mode_key == "replace" and needs_confirm and not confirm_replace),
+        key=f"{key_prefix}_apply_btn",
+    ):
+        try:
+            with st.spinner("Restoring backup atomically..."):
+                result = backup_manager.restore_backup_zip(
+                    zip_bytes,
+                    mode=mode_key,
+                    restore_secrets=restore_secrets,
+                    env_file=ENV_FILE,
+                )
+            _refresh_session_state_after_restore(result)
+            st.rerun()
+        except Exception as exc:
+            st.error(f"❌ Restore failed: {exc}")
+
+
+@st.dialog("💾 Backup & Restore Data", width="large")
+def open_backup_restore_dialog() -> None:
+    """Modal dialog for 1-click portable `.zip` backups and safe cross-version restores."""
+    from datetime import datetime
+    import backup_manager
+
+    tab_export, tab_restore = st.tabs(["📤 Export Backup", "📥 Restore / Migrate"])
+
+    with tab_export:
+        summary = backup_manager.get_current_data_summary()
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Evaluated Jobs", summary["jobs_count"])
+        m2.metric("Saved Docs", summary["saved_docs_jobs_count"])
+        m3.metric("Resumes", summary["resumes_count"])
+        m4.metric("Presets", summary["prompt_presets_count"])
+
+        st.caption(
+            f"Career Compass Profile: **{'Saved' if summary['has_user_profile'] else 'None'}** · "
+            f"Search Queue: **{summary['scraper_results_count']}** · "
+            f"Extension Inbox: **{summary['inbox_jobs_count']}**"
+        )
+        st.info(
+            "🛡️ Backups package your database tables, resumes, prompt presets, Career Compass profile, settings, and extension inbox "
+            "into a portable `.zip` archive. Local login credentials are **never** exported.",
+            icon="🔒",
+        )
+
+        include_secrets = st.toggle(
+            "Include API keys & browser extension webhook token",
+            value=False,
+            key="backup_include_secrets",
+            help="Off by default so backups are safe to store or share. Turn on only if moving your own setup to another computer or Skippy release.",
+        )
+        if include_secrets:
+            st.warning(
+                "🔐 Treat this backup `.zip` like a password — it includes your configured API key and/or extension webhook token."
+            )
+
+        export_filename = f"skippy_backup_{datetime.now().strftime('%Y-%m-%d_%H%M')}.zip"
+        st.download_button(
+            "⬇️ Download Portable Backup (.zip)",
+            data=lambda: backup_manager.create_backup_zip(include_secrets=include_secrets, env_file=ENV_FILE)[0],
+            file_name=export_filename,
+            mime="application/zip",
+            type="primary",
+            width="stretch",
+            key="btn_download_backup_zip",
+        )
+
+    with tab_restore:
+        _render_restore_panel(key_prefix="modal_restore", is_onboarding=False)
+
+
 def setup_sidebar():
     inject_interactive_hover_halo_effects()
     enforce_authentication()
@@ -1287,26 +1556,18 @@ def setup_sidebar():
         sb_test_clicked = st.sidebar.button("🧪 Test Connection", key="btn_sb_test_key", width="stretch")
         sb_test_status = st.sidebar.empty()
 
-        with st.sidebar.expander("⚙️ Advanced Settings"):
-            if "sb_model_override" not in st.session_state:
-                st.session_state["sb_model_override"] = st.session_state.get("model_override", "")
-
-            def _on_model_override_change():
-                override_val = (st.session_state.get("sb_model_override") or "").strip()
-                st.session_state["model_override"] = override_val
-                set_setting("model_override", override_val)
-
-            st.text_input(
-                "Model Version Override (Optional)",
-                key="sb_model_override",
-                on_change=_on_model_override_change,
-                help="Leave blank to use recommended defaults (e.g., 'gemini-flash-latest' or 'gpt-4o-mini'). Examples: 'gemini-2.5-pro', 'gpt-4o', 'claude-3-7-sonnet-latest'.",
-            )
-            st.session_state["model_override"] = st.session_state["sb_model_override"]
-
     render_prompt_mode_toggle(in_sidebar=True)
-    render_help_section(in_sidebar=True)
+    st.session_state["_sidebar_page_slot"] = st.sidebar.container()
     render_sidebar_auth_controls()
+
+    restore_toast = st.session_state.pop("_backup_restore_toast", None)
+    if restore_toast:
+        st.toast(restore_toast, icon="✅")
+
+    st.sidebar.markdown("---")
+    render_help_section(in_sidebar=True)
+    if st.sidebar.button("💾 Backup & Restore", key="btn_sb_backup_restore", width="stretch"):
+        open_backup_restore_dialog()
 
     if sb_test_clicked and sb_test_status is not None:
         val = (st.session_state.get("temp_api_key_input") or "").strip().strip("'\"")
@@ -1325,6 +1586,22 @@ def _render_onboarding_step_provider() -> None:
     st.title("Welcome to Skippy! 🦘")
     st.progress(0.33, text="Step 1 of 3: Connect Your AI Provider")
     st.write("Before reviewing job postings and tailoring resumes, connect Skippy to an AI provider.")
+
+    restore_toast = st.session_state.pop("_backup_restore_toast", None)
+    if restore_toast:
+        st.toast(restore_toast, icon="✅")
+
+    if st.session_state.get("resume_text", "").strip():
+        st.success(
+            "✅ **Backup data restored!** Enter your API key below (or switch to Ollama) to jump straight into your workspace."
+        )
+
+    with st.expander("📦 Migrating from an older Skippy? Restore from Backup (.zip)", expanded=False):
+        st.caption(
+            "Upload a `.zip` backup from a previous Skippy installation to restore your resumes, evaluated jobs, "
+            "saved documents, Career Compass profile, and settings in one click."
+        )
+        _render_restore_panel(key_prefix="onboarding_restore", is_onboarding=True)
 
     model_options = ["Google Gemini", "OpenAI ChatGPT", "xAI Grok", "Anthropic Claude", "Local / Custom (Ollama)"]
     current_choice = st.session_state.get("model_choice", "Google Gemini")
@@ -1617,6 +1894,10 @@ def enforce_onboarding():
     has_key = bool(st.session_state.get("user_api_key")) or ("Local" in st.session_state.get("model_choice", ""))
     has_resume = bool(st.session_state.get("resume_text", "").strip())
     has_profile = bool(st.session_state.get("user_profile")) or bool(st.session_state.get("quiz_onboarding_skipped"))
+
+    if has_key and has_resume and has_profile:
+        mark_onboarding_completed()
+        return
 
     if not (has_key and has_resume and has_profile):
         st.markdown(

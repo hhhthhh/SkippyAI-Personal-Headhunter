@@ -121,7 +121,7 @@ class PipelineManager:
             self.is_stopping = False
 
     def _start_worker_thread(self, target_fn, items, resume_text, system_instructions, model_choice,
-                             api_key, local_base_url, local_model_name, model_override, source, matched_resumes, initial_msg,
+                             api_key, local_base_url, local_model_name, source, matched_resumes, initial_msg,
                              on_item_saved=None):
         with self._lock:
             if self.is_running:
@@ -145,7 +145,7 @@ class PipelineManager:
         self._thread = threading.Thread(
             target=target_fn,
             args=(items, resume_text, system_instructions, model_choice,
-                  api_key, local_base_url, local_model_name, model_override, source, matched_resumes, on_item_saved, run_stop_event),
+                  api_key, local_base_url, local_model_name, source, matched_resumes, on_item_saved, run_stop_event),
             daemon=True
         )
         self._thread.start()
@@ -160,14 +160,13 @@ class PipelineManager:
         api_key: str,
         local_base_url: str = "",
         local_model_name: str = "",
-        model_override: str = "",
         source: str = "Scraper",
         matched_resumes: str = "",
     ) -> bool:
         """Launches a background thread to scrape and evaluate a list of URLs."""
         return self._start_worker_thread(
             self._run_url_worker, urls, resume_text, system_instructions, model_choice,
-            api_key, local_base_url, local_model_name, model_override, source, matched_resumes,
+            api_key, local_base_url, local_model_name, source, matched_resumes,
             "Initializing job evaluation pipeline..."
         )
 
@@ -180,14 +179,13 @@ class PipelineManager:
         api_key: str,
         local_base_url: str = "",
         local_model_name: str = "",
-        model_override: str = "",
         source: str = "LinkedIn",
         matched_resumes: str = "",
     ) -> bool:
         """Launches a background thread to evaluate jobs from the LinkedIn extension inbox."""
         return self._start_worker_thread(
             self._run_url_worker, pending_jobs, resume_text, system_instructions, model_choice,
-            api_key, local_base_url, local_model_name, model_override, source, matched_resumes,
+            api_key, local_base_url, local_model_name, source, matched_resumes,
             "Initializing inbox evaluation...", on_item_saved=remove_inbox_job_by_url
         )
 
@@ -243,7 +241,7 @@ class PipelineManager:
 
     def _run_url_worker(
         self, urls, resume_text, system_instructions, model_choice,
-        api_key, local_base_url, local_model_name, model_override, source, matched_resumes="",
+        api_key, local_base_url, local_model_name, source, matched_resumes="",
         on_item_saved=None, run_stop_event=None
     ):
         stop_evt = run_stop_event if run_stop_event is not None else self._stop_event
@@ -356,7 +354,6 @@ class PipelineManager:
                         api_key=api_key,
                         local_base_url=local_base_url,
                         local_model_name=local_model_name,
-                        model_override=model_override,
                         pre_security_flags=all_sec_flags,
                         skip_guard=True,
                     )] = (url, job_text, preset_title, preset_company)

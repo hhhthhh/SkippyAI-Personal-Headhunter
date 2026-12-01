@@ -82,6 +82,13 @@ def load_inbox_jobs() -> list[dict]:
         return _read_inbox_unlocked()
 
 
+def save_inbox_jobs(jobs: list[dict]) -> None:
+    """Thread-safe writer for inbox.json (normalizing and bounding list length)."""
+    clean_jobs = [dict(j) for j in (jobs or []) if isinstance(j, dict)][:MAX_INBOX_SIZE]
+    with _inbox_lock:
+        _write_inbox_unlocked(clean_jobs)
+
+
 def save_inbox_jobs(jobs: list[dict]):
     """Thread-safe, atomic writer for inbox.json with owner-only permissions."""
     with _inbox_lock:

@@ -12,6 +12,8 @@ from utils import (
     get_active_prompt_details,
     set_active_prompt_mode,
     save_custom_user_prompt,
+    load_prompt_presets as _load_prompt_presets_canonical,
+    save_prompt_presets as _save_prompt_presets_canonical,
     PROMPT_MODE_CUSTOM,
 )
 from evaluator import (
@@ -20,8 +22,6 @@ from evaluator import (
     lint_ats_resume,
     ai_polish_resume_content,
 )
-
-from database import atomic_write_json
 
 # 1. Guarantee state is initialized even if accessed directly via legacy routing
 initialize_core_state()
@@ -236,7 +236,6 @@ with st.expander("🛡️ Check Resume Formatting & Scanner Compatibility", expa
                     api_key=api_key,
                     local_base_url=st.session_state.get("local_base_url"),
                     local_model_name=st.session_state.get("local_model_name"),
-                    model_override=st.session_state.get("model_override", ""),
                 )
                 resumes_vault[selected_resume_name] = polished_md
                 save_resumes(resumes_vault)
@@ -357,19 +356,10 @@ with st.expander("⚙️ Advanced AI Prompt Instructions & Presets", expanded=Fa
     }
 
     def load_prompt_presets() -> dict:
-        for path in ("prompt_presets.json", "prompt_presets.template.json"):
-            if os.path.exists(path):
-                try:
-                    with open(path, "r", encoding="utf-8") as f:
-                        data = json.load(f)
-                        if isinstance(data, dict) and data:
-                            return data
-                except Exception:
-                    pass
-        return dict(DEFAULT_PRESETS)
+        return _load_prompt_presets_canonical(DEFAULT_PRESETS)
 
     def save_prompt_presets(presets_data: dict):
-        atomic_write_json("prompt_presets.json", presets_data, indent=4)
+        _save_prompt_presets_canonical(presets_data)
 
     presets = load_prompt_presets()
     if not presets:

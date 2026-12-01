@@ -30,9 +30,11 @@ from evaluator import evaluate_job
 if "system_instructions" not in st.session_state:
     initialize_core_state()
 
-st.sidebar.markdown("---")
-st.sidebar.subheader("⚙️ Settings & Filters")
-max_jobs = st.sidebar.slider("Max Jobs to Review", min_value=1, max_value=50, value=5, step=1)
+_sb_slot = st.session_state.get("_sidebar_page_slot") or st.sidebar
+with _sb_slot:
+    st.markdown("---")
+    st.subheader("⚙️ Settings & Filters")
+    max_jobs = st.slider("Max Jobs to Review", min_value=1, max_value=50, value=5, step=1)
 
 # Restore persisted scraper results if session state was cleared by page refresh
 if "native_search_results" not in st.session_state or not st.session_state["native_search_results"]:
@@ -600,7 +602,6 @@ elif selected_mode == "📝 Paste Job Text":
                         st.session_state.get("user_api_key"),
                         st.session_state.get("local_base_url"),
                         st.session_state.get("local_model_name"),
-                        st.session_state.get("model_override", ""),
                         pre_security_flags=sec_flags,
                         skip_guard=True,
                     )

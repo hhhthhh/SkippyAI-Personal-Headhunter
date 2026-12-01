@@ -23,6 +23,9 @@ DB_FILE = "skippy.db"
 DB_PATH = "skippy.db"
 PROFILE_JSON_FILE = "profile_alignment.json"
 SETTINGS_JSON_FILE = "app_settings.json"
+RESUMES_JSON_FILE = "resumes.json"
+PROMPT_PRESETS_JSON_FILE = "prompt_presets.json"
+SCHEMA_VERSION = 2
 
 # Strict whitelist of allowable columns to completely eliminate SQL injection
 ALLOWED_UPDATE_FIELDS = frozenset({
@@ -261,6 +264,41 @@ def init_db():
                 "updated_at" TEXT DEFAULT ""
             )
         ''')
+
+        c.execute('''
+            CREATE TABLE IF NOT EXISTS schema_meta (
+                "key" TEXT PRIMARY KEY,
+                "value" TEXT DEFAULT "",
+                "updated_at" TEXT DEFAULT ""
+            )
+        ''')
+
+        c.execute('''
+            CREATE TABLE IF NOT EXISTS resumes (
+                "name" TEXT PRIMARY KEY,
+                "content" TEXT NOT NULL DEFAULT "",
+                "sort_order" INTEGER DEFAULT 0,
+                "updated_at" TEXT DEFAULT ""
+            )
+        ''')
+
+        c.execute('''
+            CREATE TABLE IF NOT EXISTS prompt_presets (
+                "name" TEXT PRIMARY KEY,
+                "prompt_text" TEXT NOT NULL DEFAULT "",
+                "sort_order" INTEGER DEFAULT 0,
+                "updated_at" TEXT DEFAULT ""
+            )
+        ''')
+
+        now_ts = datetime.now().strftime("%Y-%m-%d %H:%M")
+        c.execute('''
+            INSERT INTO schema_meta ("key", "value", "updated_at")
+            VALUES ('schema_version', ?, ?)
+            ON CONFLICT("key") DO UPDATE SET
+                "value" = excluded."value",
+                "updated_at" = excluded."updated_at"
+        ''', (str(SCHEMA_VERSION), now_ts))
         
         # Gracefully upgrade existing databases to include new columns (checking schema first to avoid repeated exception overhead)
         c.execute('PRAGMA table_info(jobs)')
@@ -594,6 +632,147 @@ def set_setting(key: str, value: str) -> bool:
         return True
     except Exception as e:
         print(f"[Database Error] Error saving setting '{key}': {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def get_schema_version() -> int:
+    """Returns the persisted schema version from `schema_meta` (or SCHEMA_VERSION fallback)."""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute('SELECT "value" FROM schema_meta WHERE "key" = ?', ("schema_version",))
+        row = cur.fetchone()
+        if row and row[0]:
+            return int(str(row[0]).strip())
+    except Exception:
+        pass
+    finally:
+        conn.close()
+    return SCHEMA_VERSION
+
+
+def get_all_settings() -> dict[str, str]:
+    """Returns all key/value pairs from `app_settings`."""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute('SELECT "key", "value" FROM app_settings ORDER BY "key" ASC')
+        return {str(r[0]): ("" if r[1] is None else str(r[1])) for r in cur.fetchall() if r[0]}
+    except Exception as e:
+        print(f"[Database Warning] Error loading all settings: {e}")
+        return {}
+    finally:
+        conn.close()
+
+
+def get_jobs_table_columns(conn: sqlite3.Connection | None = None) -> list[str]:
+    """Returns the list of column names currently defined on the `jobs` table."""
+    own_conn = conn is None
+    active_conn = conn if conn is not None else get_connection()
+    try:
+        cur = active_conn.cursor()
+        cur.execute("PRAGMA table_info(jobs)")
+        return [str(row[1]) for row in cur.fetchall() if row[1]]
+    except Exception as e:
+        print(f"[Database Warning] Error inspecting jobs schema: {e}")
+        return []
+    finally:
+        if own_conn:
+            active_conn.close()
+
+
+def load_resumes_db() -> dict[str, str]:
+    """Loads ordered named resumes from the SQLite `resumes` table."""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute('SELECT "name", "content" FROM resumes ORDER BY "sort_order" ASC, "name" ASC')
+        resumes: dict[str, str] = {}
+        for name, content in cur.fetchall():
+            clean_name = str(name or "").strip()
+            clean_content = str(content or "")
+            if clean_name and clean_content.strip():
+                resumes[clean_name] = clean_content
+        return resumes
+    except Exception as e:
+        print(f"[Database Warning] Error loading resumes from DB: {e}")
+        return {}
+    finally:
+        conn.close()
+
+
+def save_resumes_db(resumes_dict: dict[str, str]) -> bool:
+    """Persists the ordered named resumes mapping into the SQLite `resumes` table."""
+    now_ts = datetime.now().strftime("%Y-%m-%d %H:%M")
+    clean_items = [
+        (str(k).strip(), str(v))
+        for k, v in (resumes_dict or {}).items()
+        if str(k).strip() and str(v).strip()
+    ]
+    conn = get_connection()
+    try:
+        with conn:
+            conn.execute("DELETE FROM resumes")
+            for idx, (name, content) in enumerate(clean_items):
+                conn.execute(
+                    '''
+                    INSERT INTO resumes ("name", "content", "sort_order", "updated_at")
+                    VALUES (?, ?, ?, ?)
+                    ''',
+                    (name, content, idx, now_ts),
+                )
+        return True
+    except Exception as e:
+        print(f"[Database Error] Error saving resumes to DB: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def load_prompt_presets_db() -> dict[str, str]:
+    """Loads ordered saved prompt presets from the SQLite `prompt_presets` table."""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute('SELECT "name", "prompt_text" FROM prompt_presets ORDER BY "sort_order" ASC, "name" ASC')
+        presets: dict[str, str] = {}
+        for name, prompt_text in cur.fetchall():
+            clean_name = str(name or "").strip()
+            if clean_name:
+                presets[clean_name] = str(prompt_text or "")
+        return presets
+    except Exception as e:
+        print(f"[Database Warning] Error loading prompt presets from DB: {e}")
+        return {}
+    finally:
+        conn.close()
+
+
+def save_prompt_presets_db(presets_dict: dict[str, str]) -> bool:
+    """Persists saved prompt presets into the SQLite `prompt_presets` table."""
+    now_ts = datetime.now().strftime("%Y-%m-%d %H:%M")
+    clean_items = [
+        (str(k).strip(), str(v or ""))
+        for k, v in (presets_dict or {}).items()
+        if str(k).strip()
+    ]
+    conn = get_connection()
+    try:
+        with conn:
+            conn.execute("DELETE FROM prompt_presets")
+            for idx, (name, prompt_text) in enumerate(clean_items):
+                conn.execute(
+                    '''
+                    INSERT INTO prompt_presets ("name", "prompt_text", "sort_order", "updated_at")
+                    VALUES (?, ?, ?, ?)
+                    ''',
+                    (name, prompt_text, idx, now_ts),
+                )
+        return True
+    except Exception as e:
+        print(f"[Database Error] Error saving prompt presets to DB: {e}")
         return False
     finally:
         conn.close()

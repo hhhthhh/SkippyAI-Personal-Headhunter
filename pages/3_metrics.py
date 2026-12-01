@@ -511,7 +511,6 @@ def render_upskill_section(history_data: list[dict]):
                                 api_key=st.session_state.get("user_api_key"),
                                 local_base_url=st.session_state.get("local_base_url", ""),
                                 local_model_name=st.session_state.get("local_model_name", ""),
-                                model_override=st.session_state.get("model_override", ""),
                             )
                             st.session_state["upskill_roadmap_md"] = roadmap_md
                             st.session_state["metrics_active_tab"] = "🎓 Personalized Learning Plan"
