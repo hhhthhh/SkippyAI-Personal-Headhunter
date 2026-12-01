@@ -161,6 +161,10 @@ with col_act3:
         st.warning("⚠️ **Warning:** This will permanently delete all evaluated postings, generated documents, and audit reports.")
         if st.button("Confirm Delete All History", type="primary", key="btn_confirm_clear_all_history", width="stretch"):
             db.clear_all_history()
+            _clear_deleted_job_state([j["URL"] for j in all_saved_jobs if j.get("URL")])
+            for k in list(st.session_state.keys()):
+                if k.startswith(("audit_", "pdf_bytes_", "modal_txt_")):
+                    st.session_state.pop(k, None)
             st.session_state.pop("active_job_url", None)
             st.rerun()
 

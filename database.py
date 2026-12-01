@@ -358,6 +358,18 @@ def init_db():
         conn.close()
     _secure_db_file_permissions()
 
+DOC_COLUMNS = (
+    "Tailored Resume",
+    "Cover Letter",
+    "Application QA",
+    "Interview Prep",
+    "Followup Note",
+    "Outreach Message",
+    "Company Intel",
+    "Reviewer Audit",
+)
+PROTECTED_STATUSES = frozenset({"Applied", "Interviewing", "Waitlisted", "Offer"})
+
 SUMMARY_COLUMNS = (
     '"URL", "Timestamp", "Position", "Company", "Deadline", "Eligible", '
     '"Disqualification Reason", "Score", "Technical Score", "Experience Score", '
@@ -366,8 +378,7 @@ SUMMARY_COLUMNS = (
     '"Application Status", "Matched Resumes", "Status Updated", "Applied Date", "Source", '
     'CASE WHEN ' + ' OR '.join(
         f'COALESCE(TRIM("{c}"), \'\') != \'\''
-        for c in ("Tailored Resume", "Cover Letter", "Application QA", "Interview Prep",
-                  "Followup Note", "Outreach Message", "Company Intel", "Reviewer Audit")
+        for c in DOC_COLUMNS
     ) + ' THEN 1 ELSE 0 END AS "_has_docs"'
 )
 
@@ -1672,19 +1683,6 @@ def clear_all_history():
         clear_repost_cache()
     finally:
         conn.close()
-
-
-DOC_COLUMNS = (
-    "Tailored Resume",
-    "Cover Letter",
-    "Application QA",
-    "Interview Prep",
-    "Followup Note",
-    "Outreach Message",
-    "Company Intel",
-    "Reviewer Audit",
-)
-PROTECTED_STATUSES = frozenset({"Applied", "Interviewing", "Waitlisted", "Offer"})
 
 
 def job_has_saved_documents(job: dict) -> bool:

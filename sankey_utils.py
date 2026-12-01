@@ -618,6 +618,10 @@ def _render_interactive_sankey_explorer(sankey_data: dict):
                 if st.button("🗑️", key=f"sankey_del_{safe_id}", width="stretch", help="Delete this posting (keeps it marked as Seen)"):
                     if url:
                         db.delete_job_by_url(url, keep_seen=True)
+                        if st.session_state.get("active_job_url") == url:
+                            st.session_state.pop("active_job_url", None)
+                        for col in db.DOC_COLUMNS:
+                            st.session_state.pop(f"{col}_{url}", None)
                     st.toast(f"🗑️ Removed '{pos}' (marked as Seen).")
                     st.rerun(scope="app")
 

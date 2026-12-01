@@ -89,12 +89,6 @@ def save_inbox_jobs(jobs: list[dict]) -> None:
         _write_inbox_unlocked(clean_jobs)
 
 
-def save_inbox_jobs(jobs: list[dict]):
-    """Thread-safe, atomic writer for inbox.json with owner-only permissions."""
-    with _inbox_lock:
-        _write_inbox_unlocked(jobs[:MAX_INBOX_SIZE])
-
-
 def remove_inbox_job_by_url(url: str):
     """Atomically removes a job matching `url` from inbox.json while holding _inbox_lock."""
     with _inbox_lock:

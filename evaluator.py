@@ -383,7 +383,7 @@ def resolve_model_id(
     elif "Grok" in model_choice:
         return "xai/grok-2-latest"
     elif "Claude" in model_choice:
-        return "anthropic/claude-3-5-sonnet-20241022"
+        return "anthropic/claude-sonnet-4-5"
     elif "Local" in model_choice:
         return f"ollama/{local_model_name or 'llama3'}"
     return model_choice

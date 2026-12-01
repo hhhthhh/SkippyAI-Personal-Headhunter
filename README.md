@@ -36,7 +36,7 @@ Think of Skippy as your smart, local-first job search assistant that lives direc
 | 🛡️ **Job Text Safety Shield** | Deterministically strips hidden HTML, invisible Unicode characters, and prompt-injection lines from untrusted postings—zero AI calls required. | Keeps AI evaluations accurate and safe from poisoned web listings. |
 | 🔗 **Skippy Job Catcher Extension** | Right-click any job on LinkedIn to capture and queue it straight into **🔗 Extension Inbox** (authenticated with your local **Extension Auth Token**). | Works with Chrome, Brave, Edge, Vivaldi, Firefox, Zen, LibreWolf, and Waterfox. |
 | 🔒 **Local Password Protection** | Secures your local workspace with a password-protected login screen and brute-force lockout protection. | Your job history, notes, and resumes stay private on your machine. |
-| 🤖 **Bring Your Own AI (Cloud or Offline)** | Supports **Google Gemini** (`gemini-2.5-flash`), **OpenAI ChatGPT** (`gpt-4o-mini`), **Anthropic Claude** (`claude-3-5-sonnet-20241022`), **xAI Grok** (`grok-2-latest`), or **Local / Custom (Ollama)** (`llama3`). | Supports multi-key rotation for cloud quotas—or run 100% offline and free with Ollama. |
+| 🤖 **Bring Your Own AI (Cloud or Offline)** | Supports **Google Gemini** (`gemini-2.5-flash`), **OpenAI ChatGPT** (`gpt-4o-mini`), **Anthropic Claude** (`claude-sonnet-4-5`), **xAI Grok** (`grok-2-latest`), or **Local / Custom (Ollama)** (`llama3`). | Supports multi-key rotation for cloud quotas—or run 100% offline and free with Ollama. |
 
 ---
 
@@ -112,7 +112,7 @@ An **API key** lets Skippy talk to your chosen AI model:
     - **Free Tier ($0):** Google provides a free key with a small daily allowance (~20 requests/day on flagship models). Great for testing, though batch reviews will hit rate limits.
     - **Tier 1 ($5 One-Time Deposit — Recommended):** Adding a one-time $5 deposit in Google AI Studio billing unlocks commercial speed (**1,000+ requests/minute**). Evaluating one full job posting costs roughly **$0.0004** (~12,500 evaluations per $5). *Paid directly to Google—Skippy charges no fees.*
 - **Local / Custom (Ollama) (100% Free & Offline):** Install [Ollama](https://ollama.com/), select **Local / Custom (Ollama)** in the **Select AI Provider** dropdown, and run locally (default model `llama3`) with zero costs, no API keys, and no rate limits.
-- **Other Cloud Providers:** Choose **OpenAI ChatGPT** (`gpt-4o-mini`), **Anthropic Claude** (`claude-3-5-sonnet-20241022`), or **xAI Grok** (`grok-2-latest`).
+- **Other Cloud Providers:** Choose **OpenAI ChatGPT** (`gpt-4o-mini`), **Anthropic Claude** (`claude-sonnet-4-5`), or **xAI Grok** (`grok-2-latest`).
 
 ### Step 2 of 3: Add Your Master Resume
 Your **Master Resume** holds your full work history, skills, certifications, and projects:

@@ -1,5 +1,6 @@
 import html
 import ipaddress
+import json
 import random
 import re
 import socket
@@ -37,6 +38,7 @@ FREEHIRE_REGION_VALUES = (
 )
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MB upper bound for scraped HTML/JSON payloads
+MAX_ATS_JSON_BYTES = 10 * 1024 * 1024  # 10 MB upper bound for public ATS board JSON feeds
 _BLOCKED_CONTENT_PREFIXES = (
     "application/octet-stream",
     "application/zip",
@@ -101,6 +103,14 @@ def _read_bounded_text(resp: requests.Response, max_bytes: int = MAX_RESPONSE_BY
                 close_fn()
             except Exception:
                 pass
+
+
+def _read_bounded_json(resp: requests.Response, max_bytes: int = MAX_ATS_JSON_BYTES) -> Any:
+    """Decodes JSON from a streamed response up to `max_bytes` while staying compatible with mock responses."""
+    raw_text = _read_bounded_text(resp, max_bytes)
+    if isinstance(raw_text, str):
+        return json.loads(raw_text)
+    return resp.json()
 
 
 def is_safe_url(url: str, allow_unresolved: bool = True) -> bool:
@@ -896,12 +906,14 @@ def fetch_greenhouse_board(
     session = _get_http_session()
     headers = {"User-Agent": "SkippyCareerBot/2.0 (Career Automation & Intelligence Engine)"}
     try:
-        resp = session.get(url, headers=headers, timeout=15)
+        resp = session.get(url, headers=headers, timeout=15, stream=True)
         if resp.status_code != 200:
+            if callable(getattr(resp, "close", None)):
+                resp.close()
             if not suppress_errors:
                 _log_scraper_error(f"Greenhouse board API returned HTTP {resp.status_code} for board '{clean_token}'")
             return []
-        data = resp.json()
+        data = _read_bounded_json(resp)
     except Exception as e:
         if not suppress_errors:
             _log_scraper_error(f"Failed to fetch Greenhouse board '{clean_token}': {e}")
@@ -972,12 +984,14 @@ def fetch_ashby_board(
     session = _get_http_session()
     headers = {"User-Agent": "SkippyCareerBot/2.0 (Career Automation & Intelligence Engine)"}
     try:
-        resp = session.get(url, headers=headers, timeout=15)
+        resp = session.get(url, headers=headers, timeout=15, stream=True)
         if resp.status_code != 200:
+            if callable(getattr(resp, "close", None)):
+                resp.close()
             if not suppress_errors:
                 _log_scraper_error(f"Ashby board API returned HTTP {resp.status_code} for board '{clean_token}'")
             return []
-        data = resp.json()
+        data = _read_bounded_json(resp)
     except Exception as e:
         if not suppress_errors:
             _log_scraper_error(f"Failed to fetch Ashby board '{clean_token}': {e}")
@@ -1048,12 +1062,14 @@ def fetch_lever_board(
     session = _get_http_session()
     headers = {"User-Agent": "SkippyCareerBot/2.0 (Career Automation & Intelligence Engine)"}
     try:
-        resp = session.get(url, headers=headers, timeout=15)
+        resp = session.get(url, headers=headers, timeout=15, stream=True)
         if resp.status_code != 200:
+            if callable(getattr(resp, "close", None)):
+                resp.close()
             if not suppress_errors:
                 _log_scraper_error(f"Lever board API returned HTTP {resp.status_code} for board '{clean_token}'")
             return []
-        data = resp.json()
+        data = _read_bounded_json(resp)
     except Exception as e:
         if not suppress_errors:
             _log_scraper_error(f"Failed to fetch Lever board '{clean_token}': {e}")

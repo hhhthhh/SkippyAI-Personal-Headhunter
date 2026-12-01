@@ -104,7 +104,7 @@ def render_auto_inbox():
                         if i < len(current_jobs):
                             current_jobs.pop(i)
                             save_inbox_jobs(current_jobs)
-                    st.rerun()
+                    st.rerun(scope="app")
         
         st.markdown("---")
         
@@ -131,7 +131,7 @@ def render_auto_inbox():
                         del st.session_state["completion_batch"]
                     st.session_state["pipeline_scroll_to_banner_nonce"] = st.session_state.get("pipeline_scroll_to_banner_nonce", 0) + 1
                     st.toast("🚀 Evaluation pipeline started! Scrolling to live progress...", icon="⚡")
-                    st.rerun()
+                    st.rerun(scope="app")
             
     else:
         # --- NEW EMPTY STATE ONBOARDING ---

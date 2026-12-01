@@ -12,6 +12,7 @@ from datetime import datetime
 from dotenv import dotenv_values
 
 import database
+from database import DOC_COLUMNS
 import pipeline
 import webhook
 
@@ -22,16 +23,6 @@ MAX_BACKUP_UNCOMPRESSED_BYTES = 150 * 1024 * 1024
 ALLOWED_SECRET_KEYS = ("USER_API_KEY", "SKIPPY_WEBHOOK_TOKEN")
 EXCLUDED_SECRET_KEYS = ("SKIPPY_AUTH_USERNAME", "SKIPPY_AUTH_PASSWORD_HASH")
 
-DOC_COLUMNS = (
-    "Tailored Resume",
-    "Cover Letter",
-    "Application QA",
-    "Interview Prep",
-    "Followup Note",
-    "Outreach Message",
-    "Company Intel",
-    "Reviewer Audit",
-)
 _SCORE_COLUMNS = frozenset({
     "Score",
     "Technical Score",
@@ -502,48 +493,60 @@ def _build_profile_insert_tuple(profile_data: dict) -> tuple:
     )
 
 
-def _sync_flat_file_mirrors() -> None:
+def _db_has_user_profile() -> bool:
+    """Checks SQLite `user_profile` directly without triggering flat-file fallback/self-heal."""
+    conn = database.get_connection()
+    try:
+        row = conn.execute('SELECT "primary_domain", "archetype_title" FROM user_profile WHERE "id" = ?', ("default_user",)).fetchone()
+        return bool(row and (str(row[0] or "").strip() or str(row[1] or "").strip()))
+    except Exception:
+        return False
+    finally:
+        conn.close()
+
+
+def _sync_flat_file_mirrors(clear_empty: bool = False) -> None:
     """Best-effort mirror sync so legacy/Docker flat files reflect the restored SQLite database."""
+    resumes_file = getattr(database, "RESUMES_JSON_FILE", "resumes.json")
+    presets_file = getattr(database, "PROMPT_PRESETS_JSON_FILE", "prompt_presets.json")
+
     resumes_map = database.load_resumes_db()
-    if resumes_map:
+    if resumes_map or clear_empty:
         try:
-            database.atomic_write_json(getattr(database, "RESUMES_JSON_FILE", "resumes.json"), resumes_map, indent=2)
+            database.atomic_write_json(resumes_file, resumes_map or {}, indent=2)
         except OSError:
             pass
         try:
-            database.atomic_write_text(RESUME_MD_FILE, next(iter(resumes_map.values())))
+            first_resume = next(iter(resumes_map.values())) if resumes_map else ""
+            database.atomic_write_text(RESUME_MD_FILE, first_resume)
         except OSError:
             pass
 
     presets_map = database.load_prompt_presets_db()
-    if presets_map:
+    if presets_map or clear_empty:
         try:
-            database.atomic_write_json(
-                getattr(database, "PROMPT_PRESETS_JSON_FILE", "prompt_presets.json"),
-                presets_map,
-                indent=4,
-            )
+            database.atomic_write_json(presets_file, presets_map or {}, indent=4)
         except OSError:
             pass
 
-    custom_prompt = database.get_setting("custom_user_prompt", "").strip()
-    if custom_prompt:
+    all_settings = database.get_all_settings()
+    custom_prompt = str(all_settings.get("custom_user_prompt") or "").strip()
+    if custom_prompt or clear_empty:
         try:
             database.atomic_write_text(CUSTOM_USER_PROMPT_FILE, custom_prompt)
         except OSError:
             pass
 
-    profile = database.load_user_profile()
-    if profile:
+    profile = database.load_user_profile() if (_db_has_user_profile() or not clear_empty) else None
+    if profile or clear_empty:
         try:
-            database.atomic_write_json(database.PROFILE_JSON_FILE, profile)
+            database.atomic_write_json(database.PROFILE_JSON_FILE, profile or {})
         except OSError:
             pass
 
-    all_settings = database.get_all_settings()
-    if all_settings:
+    if all_settings or clear_empty:
         try:
-            database.atomic_write_json(database.SETTINGS_JSON_FILE, all_settings)
+            database.atomic_write_json(database.SETTINGS_JSON_FILE, all_settings or {})
         except OSError:
             pass
 
@@ -826,7 +829,7 @@ def restore_backup_zip(
 
     database.clear_repost_cache()
     database._secure_db_file_permissions()
-    _sync_flat_file_mirrors()
+    _sync_flat_file_mirrors(clear_empty=(mode == "replace"))
 
     # 8. Inbox jobs
     inbox_imported = 0

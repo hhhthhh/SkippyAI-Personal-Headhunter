@@ -8,6 +8,7 @@ from pipeline import pipeline_manager
 from auth import enforce_authentication, render_sidebar_auth_controls, logout_user
 
 from database import (
+    DOC_COLUMNS,
     secure_file_permissions,
     atomic_write_text,
     atomic_write_json,
@@ -61,7 +62,7 @@ def render_help_content():
         "Skippy lets you bring your own AI provider (default models shown)—or run **100% offline** with Ollama:\n"
         "- **Google Gemini (Recommended):** `gemini-2.5-flash` — [Google AI Studio](https://aistudio.google.com/app/apikey) *(~$0.0004/evaluation on Tier 1; paste multiple keys separated by commas/newlines for automatic rotation)*\n"
         "- **OpenAI ChatGPT:** `gpt-4o-mini` — [OpenAI Platform](https://platform.openai.com/api-keys)\n"
-        "- **Anthropic Claude:** `claude-3-5-sonnet` — [Anthropic Console](https://console.anthropic.com/settings/keys)\n"
+        "- **Anthropic Claude:** `claude-sonnet-4-5` — [Anthropic Console](https://console.anthropic.com/settings/keys)\n"
         "- **xAI Grok:** `grok-2-latest` — [xAI Console](https://console.x.ai/)\n"
         "- **Local / Custom (Ollama):** 100% free and offline on your own hardware (no API key required)."
     )
@@ -1247,11 +1248,22 @@ def _refresh_session_state_after_restore(restored_summary: dict) -> None:
         "gallery_pdf_cache",
         "completion_batch",
         "latest_batch_info",
+        "native_search_results",
+        "native_search_source_label",
+        "active_job_url",
+        "jump_to_card",
+        "upskill_roadmap_md",
     }
+    stale_prefixes = tuple(f"{col}_" for col in DOC_COLUMNS) + (
+        "resume_multiselect_",
+        "audit_",
+        "pdf_bytes_",
+        "modal_txt_",
+    )
     for key in list(st.session_state.keys()):
         if key == "authenticated" or key.startswith("auth_"):
             continue
-        if key in stale_exact_keys or key.startswith("resume_multiselect_"):
+        if key in stale_exact_keys or key.startswith(stale_prefixes):
             st.session_state.pop(key, None)
 
     st.cache_data.clear()

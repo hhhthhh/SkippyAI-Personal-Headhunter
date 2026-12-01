@@ -24,7 +24,7 @@ all_saved_jobs = db.load_all_jobs(summary_only=True)
 def _has_generated_docs(job: dict) -> bool:
     if job.get("_has_docs"):
         return True
-    for key in ("Tailored Resume", "Cover Letter", "Application QA", "Interview Prep", "Followup Note", "Outreach Message", "Company Intel", "Reviewer Audit"):
+    for key in db.DOC_COLUMNS:
         val = job.get(key)
         if val and not pd.isna(val) and str(val).strip() and str(val).strip().lower() != "nan":
             return True
