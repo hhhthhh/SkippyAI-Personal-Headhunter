@@ -124,4 +124,4 @@ echo " When you are finished, close this window to stop Skippy."
 echo "======================================================="
 echo ""
 
-python -m streamlit run app.py --server.port=8501 --server.address=localhost --server.headless=false --browser.gatherUsageStats=false
+exec python -m streamlit run app.py --server.port=8501 --server.address=localhost --server.headless=false --browser.gatherUsageStats=false

@@ -2,6 +2,7 @@ import os
 import hmac
 import json
 import secrets
+import socket
 import threading
 import uvicorn
 from dotenv import load_dotenv
@@ -148,6 +149,19 @@ def _run_server():
     # When deployed inside Docker, SKIPPY_WEBHOOK_HOST=0.0.0.0 can be passed via environment.
     host = os.environ.get("SKIPPY_WEBHOOK_HOST", "127.0.0.1")
     port = int(os.environ.get("SKIPPY_WEBHOOK_PORT", "8000"))
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind((host, port))
+    except OSError:
+        print(
+            f"[Skippy Webhook] Port {port} on {host} is already in use "
+            "(another Skippy instance or service may be running). "
+            "Set SKIPPY_WEBHOOK_PORT to use a different port."
+        )
+        return
+
     try:
         uvicorn.run(app, host=host, port=port, log_level="warning")
     except (OSError, SystemExit):
