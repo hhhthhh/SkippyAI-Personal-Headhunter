@@ -22,14 +22,10 @@ MAX_USERNAME_LENGTH = 64
 _auth_lock = threading.Lock()
 _active_sessions: dict[str, dict] = {}
 
-# Pre-computed dummy hash so failed lookups always perform full constant-time PBKDF2 work
+# Pre-computed dummy hash for PBKDF2-HMAC-SHA256("skippy-dummy-constant-time-password", 0x00*16, 600_000)
+# so failed lookups still run constant-time work without burning ~0.4s CPU on every module import.
 _DUMMY_SALT_HEX = "00" * SALT_BYTES
-_DUMMY_HASH_HEX = hashlib.pbkdf2_hmac(
-    PBKDF2_ALGORITHM,
-    b"skippy-dummy-constant-time-password",
-    bytes.fromhex(_DUMMY_SALT_HEX),
-    PBKDF2_ITERATIONS,
-).hex()
+_DUMMY_HASH_HEX = "73d2b9922840c2916b1e18d8fadae783cd47eb23d266d6b79b1d68fb35c2d825"
 _DUMMY_STORED_HASH = f"pbkdf2_sha256:{PBKDF2_ITERATIONS}:{_DUMMY_SALT_HEX}:{_DUMMY_HASH_HEX}"
 
 

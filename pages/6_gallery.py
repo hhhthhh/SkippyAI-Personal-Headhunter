@@ -8,10 +8,9 @@ from datetime import datetime, date, timedelta
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 import database as db
-from utils import render_ats_resume_downloads, navigate_to_page
+from utils import render_ats_resume_downloads, render_ats_resume_editor_panel, sync_text_editor_state, navigate_to_page
 from evaluator import (
     generate_docx_from_markdown,
-    render_ats_resume_html,
     get_fit_band,
 )
 
@@ -89,93 +88,26 @@ def open_document_modal(doc_label: str, doc_content: str, file_prefix: str, doc_
     if cache_key not in st.session_state or not st.session_state[cache_key]:
         st.session_state[cache_key] = doc_content
 
-    def _sync_modal_editor():
-        if editor_key in st.session_state:
-            updated_val = st.session_state[editor_key]
-            if updated_val is not None and updated_val != st.session_state.get(cache_key):
-                st.session_state[cache_key] = updated_val
-                job[doc_key] = updated_val
-                if url:
-                    db.update_job_field(url, doc_key, updated_val)
+    def _save_modal_doc(text_val: str, notify: bool = False):
+        st.session_state[cache_key] = text_val
+        job[doc_key] = text_val
+        if url:
+            db.update_job_field(url, doc_key, text_val)
+        if notify:
+            st.session_state.pop(f"pdf_bytes_{file_prefix}_{url}", None)
+            st.toast("✅ Changes applied and saved!", icon="💾")
 
-    _sync_modal_editor()
     active_content = st.session_state[cache_key]
 
     if file_prefix == "Resume":
-        style_options = {
-            "📄 Standard ATS (Arial — Single Column)": "clean",
-            "🏛️ Harvard Style (Times New Roman with Dividers)": "harvard",
-            "✨ Modern Professional (Calibri with Clean Dividers)": "modern",
-        }
-        c_tpl, c_view = st.columns([2.8, 2.4])
-        with c_tpl:
-            chosen_label = st.selectbox(
-                "🎨 Resume Design Style:",
-                list(style_options.keys()),
-                key=f"gal_ats_tpl_{safe_suffix}",
-            )
-            ats_style_key = style_options[chosen_label]
-        with c_view:
-            view_mode = st.radio(
-                "View Mode:",
-                ["📄 ATS Template Preview", "✏️ Edit Markdown", "🔀 Live Split View"],
-                horizontal=True,
-                key=f"gal_ats_view_{safe_suffix}",
-            )
-
-        if view_mode == "✏️ Edit Markdown":
-            st.session_state[editor_key] = active_content
-            edited_val = st.text_area(
-                "Edit Resume Markdown (Press Ctrl+Enter or switch back to ATS Preview to see changes):",
-                height=450,
-                key=editor_key,
-                on_change=_sync_modal_editor,
-            )
-            col_apply, _ = st.columns([3, 4])
-            with col_apply:
-                if st.button("💾 Apply Changes", key=f"gal_apply_{safe_suffix}", type="secondary", width="stretch"):
-                    st.session_state[cache_key] = edited_val
-                    job[doc_key] = edited_val
-                    if url:
-                        db.update_job_field(url, doc_key, edited_val)
-                    active_content = edited_val
-                    st.toast("✅ Changes applied and saved!", icon="💾")
-            if edited_val != active_content:
-                st.session_state[cache_key] = edited_val
-                job[doc_key] = edited_val
-                if url:
-                    db.update_job_field(url, doc_key, edited_val)
-                active_content = edited_val
-        elif view_mode == "🔀 Live Split View":
-            st.session_state[editor_key] = active_content
-            sp_left, sp_right = st.columns([1, 1.15])
-            with sp_left:
-                edited_val = st.text_area(
-                    "✏️ Edit Markdown (Press Ctrl+Enter to refresh preview):",
-                    height=520,
-                    key=editor_key,
-                    on_change=_sync_modal_editor,
-                )
-                col_apply, _ = st.columns([3.5, 2.5])
-                with col_apply:
-                    if st.button("💾 Apply Changes", key=f"gal_apply_{safe_suffix}", type="secondary", width="stretch"):
-                        st.session_state[cache_key] = edited_val
-                        job[doc_key] = edited_val
-                        if url:
-                            db.update_job_field(url, doc_key, edited_val)
-                        active_content = edited_val
-                        st.toast("✅ Changes applied and saved!", icon="💾")
-                if edited_val != active_content:
-                    st.session_state[cache_key] = edited_val
-                    job[doc_key] = edited_val
-                    if url:
-                        db.update_job_field(url, doc_key, edited_val)
-                    active_content = edited_val
-            with sp_right:
-                st.caption("📄 **Live ATS Template Preview**")
-                st.markdown(render_ats_resume_html(active_content, template_style=ats_style_key), unsafe_allow_html=True)
-        else:
-            st.markdown(render_ats_resume_html(active_content, template_style=ats_style_key), unsafe_allow_html=True)
+        active_content, ats_style_key = render_ats_resume_editor_panel(
+            active_content,
+            style_key=f"gal_ats_tpl_{safe_suffix}",
+            view_key=f"gal_ats_view_{safe_suffix}",
+            editor_key=editor_key,
+            apply_key=f"gal_apply_{safe_suffix}",
+            on_save=_save_modal_doc,
+        )
 
         render_ats_resume_downloads(
             markdown_text=active_content,
@@ -196,18 +128,15 @@ def open_document_modal(doc_label: str, doc_content: str, file_prefix: str, doc_
         if doc_key == "Reviewer Audit":
             st.markdown(display_content)
         else:
-            st.session_state[editor_key] = active_content
+            sync_key = sync_text_editor_state(editor_key, active_content)
             edited_val = st.text_area(
                 "Edit / Copy Markdown:",
                 height=480,
                 key=editor_key,
-                on_change=_sync_modal_editor,
             )
             if edited_val != active_content:
-                st.session_state[cache_key] = edited_val
-                job[doc_key] = edited_val
-                if url:
-                    db.update_job_field(url, doc_key, edited_val)
+                st.session_state[sync_key] = edited_val
+                _save_modal_doc(edited_val, notify=False)
                 active_content = edited_val
             display_content = active_content
             if doc_key == "Cover Letter":

@@ -21,6 +21,20 @@ st.caption(
 
 profile = st.session_state.get("user_profile") or db.load_user_profile()
 
+
+def _save_profile_and_sync(prof: dict, toast_msg: str, icon: str = "✅", activate_compass: bool = False) -> None:
+    """Rebuilds adapted prompt, saves profile, syncs live system instructions, and reruns."""
+    prof["adapted_prompt"] = career_compass.generate_adapted_custom_prompt(prof)
+    db.save_user_profile(prof)
+    st.session_state["user_profile"] = prof
+    if activate_compass:
+        set_active_prompt_mode(PROMPT_MODE_COMPASS)
+    elif get_active_prompt_details().get("is_compass"):
+        st.session_state.system_instructions = prof["adapted_prompt"]
+    st.toast(toast_msg, icon=icon)
+    st.rerun()
+
+
 if not profile:
     st.info("No career alignment profile detected yet. Auto-detect from your master resume below, or take the quick quiz!")
     col_a, col_b = st.columns([1, 1])
@@ -36,13 +50,12 @@ if not profile:
                     use_ai=False,
                     existing_custom_skills=existing_cs
                 )
-                adapted = career_compass.generate_adapted_custom_prompt(profile)
-                profile["adapted_prompt"] = adapted
-                db.save_user_profile(profile)
-                st.session_state["user_profile"] = profile
-                set_active_prompt_mode(PROMPT_MODE_COMPASS)
-                st.toast("⚡ Profile Detected & Saved (Instant / Regex)!", icon="✅")
-                st.rerun()
+                _save_profile_and_sync(
+                    profile,
+                    "⚡ Profile Detected & Saved (Instant / Regex)!",
+                    icon="✅",
+                    activate_compass=True,
+                )
     with col_b:
         if st.button("🧠 Deep Analysis with AI", key="btn_initial_deep_ai_detect", type="primary", width="stretch", help="Deep analysis of your master resume using AI to build a custom industry profile (takes ~5–10 seconds)."):
             resume_content = st.session_state.get("resume_text", "")
@@ -58,13 +71,15 @@ if not profile:
                         api_key=st.session_state.get("user_api_key"),
                         existing_custom_skills=existing_cs
                     )
-                    adapted = career_compass.generate_adapted_custom_prompt(profile)
-                    profile["adapted_prompt"] = adapted
-                    db.save_user_profile(profile)
-                    st.session_state["user_profile"] = profile
-                    set_active_prompt_mode(PROMPT_MODE_COMPASS)
-                    st.toast("🎯 Profile Detected & Saved with AI!", icon="✅")
-                    st.rerun()
+                    used_ai = bool(profile.get("ai_synthesized"))
+                    _save_profile_and_sync(
+                        profile,
+                        "🎯 Profile Detected & Saved with AI!"
+                        if used_ai
+                        else "⚠️ AI analysis unavailable — fell back to offline Regex profile.",
+                        icon="✅" if used_ai else "⚠️",
+                        activate_compass=True,
+                    )
 
 # ---------------------------------------------------------------------------
 # Active Industry Profile Card & Visual Breakdown
@@ -116,13 +131,12 @@ if profile:
                         existing_custom_skills=profile.get("custom_skills", []),
                         excluded_skills=profile.get("excluded_skills", [])
                     )
-                    adapted = career_compass.generate_adapted_custom_prompt(updated_profile)
-                    updated_profile["adapted_prompt"] = adapted
-                    db.save_user_profile(updated_profile)
-                    st.session_state["user_profile"] = updated_profile
-                    set_active_prompt_mode(PROMPT_MODE_COMPASS)
-                    st.toast("⚡ Fast alignment updated from master resume (Regex / Instant)!", icon="✅")
-                    st.rerun()
+                    _save_profile_and_sync(
+                        updated_profile,
+                        "⚡ Fast alignment updated from master resume (Regex / Instant)!",
+                        icon="✅",
+                        activate_compass=True,
+                    )
 
             if st.button("🧠 Deep Analysis with AI", key="compass_deep_ai_detect", width="stretch", help="Deep analysis of your master resume using AI to synthesize a custom industry profile, specialized scoring criteria, and compliance gates (takes ~5–10 seconds)."):
                 resume_content = st.session_state.get("resume_text", "")
@@ -138,13 +152,15 @@ if profile:
                             existing_custom_skills=profile.get("custom_skills", []),
                             excluded_skills=profile.get("excluded_skills", [])
                         )
-                        adapted = career_compass.generate_adapted_custom_prompt(updated_profile)
-                        updated_profile["adapted_prompt"] = adapted
-                        db.save_user_profile(updated_profile)
-                        st.session_state["user_profile"] = updated_profile
-                        set_active_prompt_mode(PROMPT_MODE_COMPASS)
-                        st.toast("🎯 Deep alignment updated from master resume with AI!", icon="✅")
-                        st.rerun()
+                        used_ai = bool(updated_profile.get("ai_synthesized"))
+                        _save_profile_and_sync(
+                            updated_profile,
+                            "🎯 Deep alignment updated from master resume with AI!"
+                            if used_ai
+                            else "⚠️ AI analysis unavailable — fell back to offline Regex profile.",
+                            icon="✅" if used_ai else "⚠️",
+                            activate_compass=True,
+                        )
 
     # Visual Alignment Breakdown
     scores = profile.get("scores", {})
@@ -239,11 +255,7 @@ if profile:
                     profile["keywords"] = new_kw
                     profile["custom_skills"] = new_cs
                     profile["excluded_skills"] = ex_list
-                    profile["adapted_prompt"] = career_compass.generate_adapted_custom_prompt(profile)
-                    db.save_user_profile(profile)
-                    st.session_state["user_profile"] = profile
-                    st.toast(f"Removed {len(to_remove)} skill(s) from your profile!", icon="🗑️")
-                    st.rerun()
+                    _save_profile_and_sync(profile, f"Removed {len(to_remove)} skill(s) from your profile!", icon="🗑️")
 
                 st.markdown("---")
                 st.caption("Or remove individual skills:")
@@ -259,11 +271,7 @@ if profile:
                                 ex_list.append(ikw)
                             profile["keywords"] = new_kw
                             profile["excluded_skills"] = ex_list
-                            profile["adapted_prompt"] = career_compass.generate_adapted_custom_prompt(profile)
-                            db.save_user_profile(profile)
-                            st.session_state["user_profile"] = profile
-                            st.toast(f"Removed '{ikw}' from profile skills!", icon="🗑️")
-                            st.rerun()
+                            _save_profile_and_sync(profile, f"Removed '{ikw}' from profile skills!", icon="🗑️")
 
                 if custom_skills:
                     st.markdown("**Your Added Skills & Tools:**")
@@ -279,11 +287,7 @@ if profile:
                             profile["custom_skills"] = new_cs
                             profile["keywords"] = new_kw
                             profile["excluded_skills"] = ex_list
-                            profile["adapted_prompt"] = career_compass.generate_adapted_custom_prompt(profile)
-                            db.save_user_profile(profile)
-                            st.session_state["user_profile"] = profile
-                            st.toast(f"Removed '{cs}'", icon="🗑️")
-                            st.rerun()
+                            _save_profile_and_sync(profile, f"Removed '{cs}'", icon="🗑️")
 
                 excluded = profile.get("excluded_skills", [])
                 if excluded:
@@ -297,11 +301,7 @@ if profile:
                             profile["excluded_skills"] = [s for s in excluded if s != ex_s]
                             if ex_s not in profile["keywords"]:
                                 profile["keywords"].append(ex_s)
-                            profile["adapted_prompt"] = career_compass.generate_adapted_custom_prompt(profile)
-                            db.save_user_profile(profile)
-                            st.session_state["user_profile"] = profile
-                            st.toast(f"Restored '{ex_s}' to profile skills!", icon="✅")
-                            st.rerun()
+                            _save_profile_and_sync(profile, f"Restored '{ex_s}' to profile skills!", icon="✅")
 
         # Inline form to add candidate's own skills/tools
         with st.form("add_custom_skill_form", clear_on_submit=True):
@@ -334,11 +334,7 @@ if profile:
                     profile["custom_skills"] = cur_custom
                     profile["keywords"] = cur_keywords
                     profile["excluded_skills"] = cur_excluded
-                    profile["adapted_prompt"] = career_compass.generate_adapted_custom_prompt(profile)
-                    db.save_user_profile(profile)
-                    st.session_state["user_profile"] = profile
-                    st.toast(f"Added {', '.join(added)} to your skills!", icon="✨")
-                    st.rerun()
+                    _save_profile_and_sync(profile, f"Added {', '.join(added)} to your skills!", icon="✨")
                 else:
                     st.warning("Entered skill(s) are already in your profile.")
 

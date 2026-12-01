@@ -127,7 +127,7 @@ def compute_sankey_data(jobs: list[dict], stale_days: int = 14) -> dict:
         else:
             active_interviews.append(j)
 
-    apply_rate = (len(applied_all) / len(eligible) * 100.0) if eligible else 0.0
+    apply_rate = (len(eligible_applied) / len(eligible) * 100.0) if eligible else 0.0
     screen_rate = (len(interviewing_all) / len(applied_all) * 100.0) if applied_all else 0.0
     offer_rate = (len(offers) / len(applied_all) * 100.0) if applied_all else 0.0
     stale_rate = (len(stale_ghosted) / len(applied_all) * 100.0) if applied_all else 0.0

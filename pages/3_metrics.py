@@ -74,7 +74,7 @@ def canonicalize_skill_label(raw_skill: str) -> str:
 
     # 1. Years-of-experience requirement variations
     if re.search(r"\b\d+\+?\s*(?:to\s*\d+\s*)?(?:years?|yrs?)\b", low) and "experience" in low:
-        return "3-4+ Years Required Experience"
+        return "Required Years of Experience"
 
     # 2. Healthcare & Medicine Synonyms
     if any(k in low for k in ("epic ehr", "epic systems", "cerner", "electronic health record", "electronic medical record")) or low in ("ehr", "emr"):
@@ -452,7 +452,7 @@ def render_upskill_section(history_data: list[dict]):
             seen_in_job = set()
             for raw_g in split_skills_preserving_parens(raw_gaps):
                 clean_g = canonicalize_skill_label(raw_g)
-                if not clean_g or clean_g.lower() == "nan" or clean_g == "3-4+ Years Required Experience":
+                if not clean_g or clean_g.lower() == "nan" or clean_g == "Required Years of Experience":
                     continue
                 if clean_g not in seen_in_job:
                     seen_in_job.add(clean_g)

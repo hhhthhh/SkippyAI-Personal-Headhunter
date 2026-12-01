@@ -19,7 +19,7 @@ st.set_page_config(page_title="Skippy - AI Job CRM", layout="wide")
 inject_interactive_hover_halo_effects()
 
 @st.cache_data(max_entries=4)
-def _inbox_count(mtime: float) -> int:
+def _inbox_count(inbox_stat: tuple[int, int]) -> int:
     from webhook import load_inbox_jobs
     return len(load_inbox_jobs())
 
@@ -27,8 +27,14 @@ def _inbox_count(mtime: float) -> int:
 def get_extension_inbox_title() -> str:
     try:
         from webhook import INBOX_FILE, load_inbox_jobs
-        # Re-parse inbox.json only when the file changes (it can hold ~20 MB of text)
-        count = _inbox_count(os.path.getmtime(INBOX_FILE)) if os.path.exists(INBOX_FILE) else len(load_inbox_jobs())
+        if getattr(load_inbox_jobs, "__module__", "") != "webhook":
+            count = len(load_inbox_jobs())
+        elif os.path.exists(INBOX_FILE):
+            # Re-parse inbox.json only when mtime_ns or byte size changes
+            st_info = os.stat(INBOX_FILE)
+            count = _inbox_count((st_info.st_mtime_ns, st_info.st_size))
+        else:
+            count = len(load_inbox_jobs())
         return f"Extension Inbox ({count})" if count > 0 else "Extension Inbox"
     except Exception:
         return "Extension Inbox"
@@ -60,10 +66,20 @@ pending_page = st.session_state.pop("_pending_switch_page", None)
 if pending_page:
     st.switch_page(pending_page)
 
-# 4. Spin up the background webhook listener for the browser extension
+# 4. Spin up the background webhook listener for the browser extension and pre-warm LiteLLM
 @st.cache_resource
 def init_webhook():
     start_background_listener()
+
+    def _prewarm_llm():
+        try:
+            import evaluator
+            evaluator._get_completion()
+        except Exception:
+            pass
+
+    import threading
+    threading.Thread(target=_prewarm_llm, name="skippy-llm-prewarm", daemon=True).start()
     return True
 
 init_webhook()

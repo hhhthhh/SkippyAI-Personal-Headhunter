@@ -25,7 +25,7 @@ from database import (
     mark_onboarding_completed,
 )
 import career_compass
-from evaluator import test_ai_connection
+from evaluator import test_ai_connection, resolve_model_id, clear_model_caches
 
 ENV_FILE = ".env"
 RESUMES_FILE = "resumes.json"
@@ -59,11 +59,11 @@ def save_local_config(api_key):
 def render_help_content():
     st.markdown("**🔑 AI Providers & API Keys**")
     st.markdown(
-        "Skippy lets you bring your own AI provider (default models shown)—or run **100% offline** with Ollama:\n"
-        "- **Google Gemini (Recommended):** `gemini-2.5-flash` — [Google AI Studio](https://aistudio.google.com/app/apikey) *(~$0.0004/evaluation on Tier 1; paste multiple keys separated by commas/newlines for automatic rotation)*\n"
-        "- **OpenAI ChatGPT:** `gpt-4o-mini` — [OpenAI Platform](https://platform.openai.com/api-keys)\n"
-        "- **Anthropic Claude:** `claude-sonnet-4-5` — [Anthropic Console](https://console.anthropic.com/settings/keys)\n"
-        "- **xAI Grok:** `grok-2-latest` — [xAI Console](https://console.x.ai/)\n"
+        "Skippy lets you bring your own AI provider (auto-upgrades if a model retires)—or run **100% offline** with Ollama:\n"
+        "- **Google Gemini (Recommended):** Auto-managed Gemini Flash — [Google AI Studio](https://aistudio.google.com/app/apikey) *(~$0.0004/evaluation on Tier 1; paste multiple keys separated by commas/newlines for automatic rotation)*\n"
+        "- **OpenAI ChatGPT:** `gpt-4o-mini` (with auto-failover) — [OpenAI Platform](https://platform.openai.com/api-keys)\n"
+        "- **Anthropic Claude:** `claude-sonnet-4-5` (with auto-failover) — [Anthropic Console](https://console.anthropic.com/settings/keys)\n"
+        "- **xAI Grok:** `grok-2-latest` (with auto-failover) — [xAI Console](https://console.x.ai/)\n"
         "- **Local / Custom (Ollama):** 100% free and offline on your own hardware (no API key required)."
     )
     st.markdown("---")
@@ -678,6 +678,119 @@ def start_scraper_evaluations(items: list) -> None:
         st.rerun()
     else:
         st.error("Failed to start evaluation pipeline. Please check if another pipeline is running or verify your API settings.")
+
+
+def sync_text_editor_state(editor_key: str, current_content: str) -> str:
+    """Keeps a widget's session-state buffer synchronized with external updates to `current_content`."""
+    sync_key = f"_synced_{editor_key}"
+    if editor_key not in st.session_state or st.session_state.get(sync_key) != current_content:
+        st.session_state[editor_key] = current_content
+        st.session_state[sync_key] = current_content
+    return sync_key
+
+
+def render_ats_resume_editor_panel(
+    current_content: str,
+    *,
+    style_key: str,
+    view_key: str,
+    editor_key: str,
+    apply_key: str,
+    on_save,
+) -> tuple[str, str]:
+    """Shared ATS template selector, live preview, and Markdown editor for Tailored Resumes."""
+    from evaluator import render_ats_resume_html
+
+    style_options = {
+        "Standard ATS (Clean Arial, Bold Roles)": "clean",
+        "Harvard Style (Times New Roman, Divider Rules)": "harvard",
+        "Modern Slate (Calibri, Compact Margins)": "modern",
+    }
+    c_style, _ = st.columns([3.8, 3.2])
+    with c_style:
+        chosen_label = st.selectbox(
+            "🎨 Template Style:",
+            options=list(style_options.keys()),
+            index=0,
+            key=style_key,
+            help="Applies clean, human-designed margins, professional typography, and ATS-friendly headers to your Word and PDF exports.",
+        )
+        ats_style_key = style_options.get(chosen_label, "clean")
+
+    sync_key = sync_text_editor_state(editor_key, current_content)
+
+    def _commit_save(text_val: str, notify: bool = False):
+        st.session_state[sync_key] = text_val
+        on_save(text_val, notify=notify)
+
+    col_toggle, _ = st.columns([4.2, 2.8])
+    with col_toggle:
+        view_mode = st.radio(
+            "Display Format:",
+            ["🔀 Live Split View", "📄 Formatted ATS Preview", "✏️ Edit Markdown"],
+            index=0,
+            horizontal=True,
+            key=view_key,
+            label_visibility="collapsed",
+        )
+
+    def _render_ats_preview_box(padding: str, max_height: str):
+        preview_html = render_ats_resume_html(st.session_state[editor_key], template_style=ats_style_key)
+        st.markdown(
+            f"""
+            <div style="
+                border: 1px solid rgba(128,128,128,0.25);
+                border-radius: 6px;
+                padding: {padding};
+                max-height: {max_height};
+                overflow-y: auto;
+                background: #ffffff;
+                color: #111827;
+                box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1);
+                margin-bottom: 12px;
+            ">
+                {preview_html}
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    if view_mode == "🔀 Live Split View":
+        sp1, sp2 = st.columns([1, 1], gap="medium")
+        with sp1:
+            st.caption("✏️ **Markdown Source (Editable)**")
+            edited_doc = st.text_area(
+                "Edit Resume Markdown:",
+                height=580,
+                key=editor_key,
+                label_visibility="collapsed",
+            )
+            col_btn, _ = st.columns([3.2, 2.8])
+            with col_btn:
+                if st.button("💾 Apply Changes", key=apply_key, type="secondary", width="stretch"):
+                    _commit_save(edited_doc, notify=True)
+            if edited_doc != current_content:
+                _commit_save(edited_doc, notify=False)
+        with sp2:
+            st.caption("📄 **Live ATS Template Preview**")
+            _render_ats_preview_box("24px 28px", "580px")
+    elif view_mode == "📄 Formatted ATS Preview":
+        _render_ats_preview_box("32px 40px", "600px")
+        edited_doc = st.session_state[editor_key]
+    else:
+        edited_doc = st.text_area(
+            "Tailored Resume (Editable):",
+            height=450,
+            key=editor_key,
+        )
+        col_btn, _ = st.columns([2.5, 5.5])
+        with col_btn:
+            if st.button("💾 Apply Changes", key=apply_key, type="secondary", width="stretch"):
+                _commit_save(edited_doc, notify=True)
+        if edited_doc != current_content:
+            _commit_save(edited_doc, notify=False)
+
+    return edited_doc, ats_style_key
 
 
 def render_ats_resume_downloads(
@@ -1518,6 +1631,10 @@ def setup_sidebar():
         on_change=_on_sidebar_model_change,
     )
     st.session_state["model_choice"] = st.session_state["sb_model_choice_select"]
+    sb_active_model_slot = st.sidebar.empty()
+    if "Local" not in st.session_state["model_choice"]:
+        active_model_name = resolve_model_id(st.session_state["model_choice"]).split("/", 1)[-1]
+        sb_active_model_slot.caption(f"Active model: `{active_model_name}`")
 
     sb_test_clicked = False
     sb_test_status = None
@@ -1563,6 +1680,7 @@ def setup_sidebar():
         if updated_key and updated_key != current_key:
             save_local_config(updated_key)
             st.session_state["user_api_key"] = updated_key
+            clear_model_caches()
             st.toast("Key Accepted! ✅", icon="🔑")
 
         sb_test_clicked = st.sidebar.button("🧪 Test Connection", key="btn_sb_test_key", width="stretch")
@@ -1589,7 +1707,12 @@ def setup_sidebar():
         sb_test_status.info("⏳ Testing connection...")
         ok, msg = test_ai_connection(st.session_state["model_choice"], val)
         if ok:
-            sb_test_status.success("Connected! ✅")
+            if "Local" in st.session_state["model_choice"]:
+                connected_label = st.session_state.get("local_model_name", "llama3")
+            else:
+                connected_label = resolve_model_id(st.session_state["model_choice"]).split("/", 1)[-1]
+                sb_active_model_slot.caption(f"Active model: `{connected_label}`")
+            sb_test_status.success(f"Connected! ✅ (`{connected_label}`)")
         else:
             sb_test_status.error(f"❌ {msg[:120]}")
 

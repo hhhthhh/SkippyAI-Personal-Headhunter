@@ -16,7 +16,7 @@ from utils import (
     combine_selected_resumes,
 )
 
-from webhook import load_inbox_jobs, save_inbox_jobs, remove_inbox_job_by_url, get_or_create_webhook_token
+from webhook import INBOX_FILE, load_inbox_jobs, save_inbox_jobs, remove_inbox_job_by_url, get_or_create_webhook_token
 from pipeline import pipeline_manager
 
 WEBHOOK_PORT = int(os.environ.get("SKIPPY_WEBHOOK_PORT", "8000"))
@@ -48,7 +48,7 @@ if "completion_batch" in st.session_state:
     st.markdown("---")
 
 @st.cache_data
-def _get_extension_zip_bytes() -> bytes | None:
+def _get_extension_zip_bytes(zip_mtime: float | None = None) -> bytes | None:
     if os.path.exists("skippy_extension.zip"):
         try:
             with open("skippy_extension.zip", "rb") as f:
@@ -67,11 +67,24 @@ def _get_extension_zip_bytes() -> bytes | None:
     return None
 
 
-@st.fragment(run_every="3s")
+@st.cache_data(max_entries=4)
+def _load_inbox_by_stat(inbox_stat: tuple[int, int]):
+    return load_inbox_jobs()
+
+
+@st.fragment(run_every="8s")
 def render_auto_inbox():
     check_and_handle_pipeline_completion()
     status = pipeline_manager.get_status()
-    pending_jobs = load_inbox_jobs()
+    if getattr(load_inbox_jobs, "__module__", "") == "webhook":
+        try:
+            st_info = os.stat(INBOX_FILE)
+            inbox_stat = (st_info.st_mtime_ns, st_info.st_size)
+        except OSError:
+            inbox_stat = (0, 0)
+        pending_jobs = _load_inbox_by_stat(inbox_stat)
+    else:
+        pending_jobs = load_inbox_jobs()
             
     if pending_jobs:
         st.info(f"You have **{len(pending_jobs)}** job(s) waiting in your inbox.")
@@ -79,21 +92,29 @@ def render_auto_inbox():
         for i, job in enumerate(pending_jobs):
             title = job.get('title', 'Unknown Title')
             company = job.get('company', 'Unknown Company')
+            location = str(job.get('location') or '').strip()
+            loc_suffix = f" · {location}" if location else ""
             
-            with st.expander(f"💼 {title} at {company}", expanded=False):
+            with st.expander(f"💼 {title} at {company}{loc_suffix}", expanded=False):
                 raw_url = str(job.get('url', '')).strip()
                 if raw_url.startswith(("http://", "https://")):
                     st.markdown(f"**URL:** [{raw_url}]({raw_url})")
                 else:
                     st.text(f"URL: {raw_url}")
                 
-                raw_text = job.get('raw_text', '')
+                raw_text = str(job.get('raw_text') or '')
                 clean_text = raw_text.replace('\n', ' ').replace('\r', '').strip()
                 while '  ' in clean_text:
                     clean_text = clean_text.replace('  ', ' ')
-                    
-                snippet = clean_text[:500] + "..." if len(clean_text) > 500 else clean_text
-                st.markdown(f"**Description Snippet:**\n> {snippet}")
+
+                if clean_text:
+                    snippet = clean_text[:500] + "..." if len(clean_text) > 500 else clean_text
+                    st.markdown(f"**Description Snippet:**\n> {snippet}")
+                else:
+                    st.caption(
+                        "⚡ Captured from LinkedIn search results — full job description will be fetched automatically "
+                        "when you click **Review All Inbox Jobs**."
+                    )
                 
                 url_digest = hashlib.sha256(raw_url.encode("utf-8", errors="ignore")).hexdigest()[:12]
                 if st.button("🗑️ Remove from Queue", key=f"remove_job_{i}_{url_digest}"):
@@ -104,6 +125,7 @@ def render_auto_inbox():
                         if i < len(current_jobs):
                             current_jobs.pop(i)
                             save_inbox_jobs(current_jobs)
+                    _load_inbox_by_stat.clear()
                     st.rerun(scope="app")
         
         st.markdown("---")
@@ -111,26 +133,34 @@ def render_auto_inbox():
         if status.get("is_running"):
             st.button("⚙️ Review Running in Background...", disabled=True, width="stretch")
         else:
-            if st.button("🚀 Review All Inbox Jobs", type="primary", width="stretch"):
-                chosen_resumes = st.session_state.get("selected_resumes", ["Master Resume"])
-                combined_resume = combine_selected_resumes(chosen_resumes)
-                st.session_state.resume_text = combined_resume
-                started = pipeline_manager.start_inbox_pipeline(
-                    pending_jobs=pending_jobs,
-                    resume_text=combined_resume,
-                    system_instructions=st.session_state.system_instructions,
-                    model_choice=st.session_state.get("model_choice", "Google Gemini"),
-                    api_key=st.session_state.get("user_api_key", ""),
-                    local_base_url=st.session_state.get("local_base_url", ""),
-                    local_model_name=st.session_state.get("local_model_name", ""),
-                    source="LinkedIn",
-                    matched_resumes=", ".join(chosen_resumes),
-                )
-                if started:
-                    if "completion_batch" in st.session_state:
-                        del st.session_state["completion_batch"]
-                    st.session_state["pipeline_scroll_to_banner_nonce"] = st.session_state.get("pipeline_scroll_to_banner_nonce", 0) + 1
-                    st.toast("🚀 Evaluation pipeline started! Scrolling to live progress...", icon="⚡")
+            c_rev, c_clr = st.columns([3.5, 1.2])
+            with c_rev:
+                if st.button("🚀 Review All Inbox Jobs", type="primary", width="stretch"):
+                    chosen_resumes = st.session_state.get("selected_resumes", ["Master Resume"])
+                    combined_resume = combine_selected_resumes(chosen_resumes)
+                    st.session_state.resume_text = combined_resume
+                    started = pipeline_manager.start_inbox_pipeline(
+                        pending_jobs=pending_jobs,
+                        resume_text=combined_resume,
+                        system_instructions=st.session_state.system_instructions,
+                        model_choice=st.session_state.get("model_choice", "Google Gemini"),
+                        api_key=st.session_state.get("user_api_key", ""),
+                        local_base_url=st.session_state.get("local_base_url", ""),
+                        local_model_name=st.session_state.get("local_model_name", ""),
+                        source="LinkedIn",
+                        matched_resumes=", ".join(chosen_resumes),
+                    )
+                    if started:
+                        if "completion_batch" in st.session_state:
+                            del st.session_state["completion_batch"]
+                        st.session_state["pipeline_scroll_to_banner_nonce"] = st.session_state.get("pipeline_scroll_to_banner_nonce", 0) + 1
+                        st.toast("🚀 Evaluation pipeline started! Scrolling to live progress...", icon="⚡")
+                        st.rerun(scope="app")
+            with c_clr:
+                if st.button("🧹 Clear Inbox", key="btn_clear_linkedin_inbox", width="stretch"):
+                    save_inbox_jobs([])
+                    _load_inbox_by_stat.clear()
+                    st.toast("🧹 Cleared Extension Inbox.", icon="✅")
                     st.rerun(scope="app")
             
     else:
@@ -146,7 +176,8 @@ def render_auto_inbox():
             
             col1, col2 = st.columns([1, 2])
             with col1:
-                zip_data = _get_extension_zip_bytes()
+                ext_mtime = os.path.getmtime("skippy_extension.zip") if os.path.exists("skippy_extension.zip") else None
+                zip_data = _get_extension_zip_bytes(ext_mtime)
 
                 if zip_data:
                     st.download_button(
@@ -170,10 +201,10 @@ def render_auto_inbox():
                        - Open `about:debugging#/runtime/this-firefox`.
                        - Click **Load Temporary Add-on...** and select `manifest.json` inside the `skippy-extension` folder.
                     4. **Authorize the Extension (One Time):** Click the **Skippy Job Catcher** icon in your browser toolbar, paste the **Extension Auth Token** shown below, and click **Save Token**.
-                    5. **Capture Postings:** Navigate to LinkedIn, click any job listing, right-click anywhere on the details pane, and select **⚡ Send Listing to Skippy**.
+                    5. **Capture Single or Full-Page Listings:** On a LinkedIn Jobs page, either right-click and choose **📋 Send All Listings on Page to Skippy** (or use the extension toolbar popup's **📋 Capture All Listings on This Page** button) to queue every listing on the page at once, or choose **⚡ Send Listing to Skippy** for one posting.
                     """)
 
-    with st.expander("🔑 Extension Auth Token (Required by Skippy Job Catcher v1.4+)", expanded=not bool(pending_jobs)):
+    with st.expander("🔑 Extension Auth Token (Required by Skippy Job Catcher v1.5+)", expanded=not bool(pending_jobs)):
         st.caption(
             "Copy this local token and paste it into the **Skippy Job Catcher** extension popup in your browser toolbar. "
             "This prevents other local scripts or untrusted extensions from writing to your inbox."

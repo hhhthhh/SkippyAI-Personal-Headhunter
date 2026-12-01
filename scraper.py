@@ -715,12 +715,18 @@ def scrape_job_with_guard(url: str, page: Page = None) -> Tuple[str, List[str]]:
     # 0. FAST PATH: LinkedIn Public Guest Detail API (bypasses login wall)
     linkedin_id = normalize_linkedin_job_id(url)
     if linkedin_id:
+        err_detail = "no job description returned"
         try:
             detail = fetch_linkedin_guest_detail(linkedin_id)
             if detail and detail.get("description"):
                 return detail["raw_text"], detail.get("security_flags", [])
-        except Exception:
-            pass  # Fall through to standard scraper if guest endpoint fails
+        except Exception as e:
+            err_detail = str(e) or type(e).__name__
+        return (
+            f"Error: Could not fetch LinkedIn job {linkedin_id} via public guest page ({err_detail}). "
+            "Keep it in Extension Inbox to retry or open the posting in LinkedIn and send it directly.",
+            [],
+        )
 
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
@@ -886,6 +892,31 @@ def extract_ats_board_info(url_or_token: str, default_platform: str = "greenhous
     return default_platform.lower(), slug
 
 
+def _normalize_ats_url_sets(evaluated_urls: Optional[set], seen_urls: Optional[set]) -> tuple[set, set]:
+    eval_set = {normalize_job_url(u) for u in (evaluated_urls or set()) if u}
+    seen_set = {normalize_job_url(u) for u in (seen_urls or set()) if u}
+    return eval_set, seen_set
+
+
+def _fetch_ats_json(url: str, label: str, suppress_errors: bool = False) -> Any:
+    """Fetches and bounds-checks JSON from a public ATS API endpoint."""
+    session = _get_http_session()
+    headers = {"User-Agent": "SkippyCareerBot/2.0 (Career Automation & Intelligence Engine)"}
+    try:
+        resp = session.get(url, headers=headers, timeout=15, stream=True)
+        if resp.status_code != 200:
+            if callable(getattr(resp, "close", None)):
+                resp.close()
+            if not suppress_errors:
+                _log_scraper_error(f"{label} API returned HTTP {resp.status_code}")
+            return None
+        return _read_bounded_json(resp)
+    except Exception as e:
+        if not suppress_errors:
+            _log_scraper_error(f"Failed to fetch {label}: {e}")
+        return None
+
+
 def fetch_greenhouse_board(
     board_token: str,
     limit: int = 50,
@@ -903,27 +934,13 @@ def fetch_greenhouse_board(
         return []
 
     url = f"https://boards-api.greenhouse.io/v1/boards/{clean_token}/jobs?content=true"
-    session = _get_http_session()
-    headers = {"User-Agent": "SkippyCareerBot/2.0 (Career Automation & Intelligence Engine)"}
-    try:
-        resp = session.get(url, headers=headers, timeout=15, stream=True)
-        if resp.status_code != 200:
-            if callable(getattr(resp, "close", None)):
-                resp.close()
-            if not suppress_errors:
-                _log_scraper_error(f"Greenhouse board API returned HTTP {resp.status_code} for board '{clean_token}'")
-            return []
-        data = _read_bounded_json(resp)
-    except Exception as e:
-        if not suppress_errors:
-            _log_scraper_error(f"Failed to fetch Greenhouse board '{clean_token}': {e}")
+    data = _fetch_ats_json(url, f"Greenhouse board '{clean_token}'", suppress_errors=suppress_errors)
+    if data is None:
         return []
 
     jobs = data.get("jobs", []) if isinstance(data, dict) else []
     results = []
-
-    eval_set = {normalize_job_url(u) for u in (evaluated_urls or set()) if u}
-    seen_set = {normalize_job_url(u) for u in (seen_urls or set()) if u}
+    eval_set, seen_set = _normalize_ats_url_sets(evaluated_urls, seen_urls)
 
     for item in jobs:
         if len(results) >= limit:
@@ -981,27 +998,13 @@ def fetch_ashby_board(
         return []
 
     url = f"https://api.ashbyhq.com/posting-api/job-board/{clean_token}"
-    session = _get_http_session()
-    headers = {"User-Agent": "SkippyCareerBot/2.0 (Career Automation & Intelligence Engine)"}
-    try:
-        resp = session.get(url, headers=headers, timeout=15, stream=True)
-        if resp.status_code != 200:
-            if callable(getattr(resp, "close", None)):
-                resp.close()
-            if not suppress_errors:
-                _log_scraper_error(f"Ashby board API returned HTTP {resp.status_code} for board '{clean_token}'")
-            return []
-        data = _read_bounded_json(resp)
-    except Exception as e:
-        if not suppress_errors:
-            _log_scraper_error(f"Failed to fetch Ashby board '{clean_token}': {e}")
+    data = _fetch_ats_json(url, f"Ashby board '{clean_token}'", suppress_errors=suppress_errors)
+    if data is None:
         return []
 
     jobs = data.get("jobs", []) if isinstance(data, dict) else []
     results = []
-
-    eval_set = {normalize_job_url(u) for u in (evaluated_urls or set()) if u}
-    seen_set = {normalize_job_url(u) for u in (seen_urls or set()) if u}
+    eval_set, seen_set = _normalize_ats_url_sets(evaluated_urls, seen_urls)
 
     for item in jobs:
         if len(results) >= limit:
@@ -1059,28 +1062,12 @@ def fetch_lever_board(
         return []
 
     url = f"https://api.lever.co/v0/postings/{clean_token}?mode=json"
-    session = _get_http_session()
-    headers = {"User-Agent": "SkippyCareerBot/2.0 (Career Automation & Intelligence Engine)"}
-    try:
-        resp = session.get(url, headers=headers, timeout=15, stream=True)
-        if resp.status_code != 200:
-            if callable(getattr(resp, "close", None)):
-                resp.close()
-            if not suppress_errors:
-                _log_scraper_error(f"Lever board API returned HTTP {resp.status_code} for board '{clean_token}'")
-            return []
-        data = _read_bounded_json(resp)
-    except Exception as e:
-        if not suppress_errors:
-            _log_scraper_error(f"Failed to fetch Lever board '{clean_token}': {e}")
-        return []
-
+    data = _fetch_ats_json(url, f"Lever board '{clean_token}'", suppress_errors=suppress_errors)
     if not isinstance(data, list):
         return []
 
     results = []
-    eval_set = {normalize_job_url(u) for u in (evaluated_urls or set()) if u}
-    seen_set = {normalize_job_url(u) for u in (seen_urls or set()) if u}
+    eval_set, seen_set = _normalize_ats_url_sets(evaluated_urls, seen_urls)
 
     for item in data:
         if len(results) >= limit:

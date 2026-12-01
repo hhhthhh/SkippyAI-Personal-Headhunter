@@ -96,20 +96,26 @@ render_resume_selector(key_suffix="editors_page", in_sidebar=False)
 if "pending_resume_selector" in st.session_state:
     st.session_state["vault_resume_selector"] = st.session_state.pop("pending_resume_selector")
 if "pending_resume_editor_text" in st.session_state:
-    st.session_state["vault_resume_editor_text"] = st.session_state.pop("pending_resume_editor_text")
+    pending_txt = st.session_state.pop("pending_resume_editor_text")
+    st.session_state["vault_resume_editor_text"] = pending_txt
+    st.session_state["_vault_editor_draft"] = pending_txt
 if "pending_new_resume_name" in st.session_state:
     st.session_state["new_resume_name_input"] = st.session_state.pop("pending_new_resume_name")
 
 if "vault_resume_selector" not in st.session_state or st.session_state.vault_resume_selector not in resumes_vault:
     st.session_state.vault_resume_selector = resume_names[0] if resume_names else "Master Resume"
 
+default_vault_text = resumes_vault.get(st.session_state.vault_resume_selector, "")
+if "_vault_editor_draft" not in st.session_state:
+    st.session_state["_vault_editor_draft"] = default_vault_text
 if "vault_resume_editor_text" not in st.session_state:
-    st.session_state.vault_resume_editor_text = resumes_vault.get(st.session_state.vault_resume_selector, "")
+    st.session_state.vault_resume_editor_text = st.session_state["_vault_editor_draft"]
 
 def on_vault_resume_change():
     chosen_res = st.session_state.vault_resume_selector
     if chosen_res in resumes_vault:
         st.session_state.vault_resume_editor_text = resumes_vault[chosen_res]
+        st.session_state["_vault_editor_draft"] = resumes_vault[chosen_res]
 
 r_col1, r_col2, r_col3 = st.columns([3.0, 2.2, 1.2])
 with r_col1:
@@ -146,7 +152,7 @@ with r_col3:
             st.error("You must keep at least one resume in your vault.")
 
 if editor_view_mode == "📄 Clean Template Preview":
-    current_vault_text = st.session_state.get("vault_resume_editor_text", resumes_vault.get(selected_resume_name, ""))
+    current_vault_text = st.session_state.get("_vault_editor_draft", resumes_vault.get(selected_resume_name, ""))
     st.markdown(render_ats_resume_html(current_vault_text, template_style="classic"), unsafe_allow_html=True)
 elif editor_view_mode == "🔀 Split View (Edit & Preview)":
     sp1, sp2 = st.columns([1, 1.15])
@@ -156,6 +162,7 @@ elif editor_view_mode == "🔀 Split View (Edit & Preview)":
             key="vault_resume_editor_text",
             height=520,
         )
+        st.session_state["_vault_editor_draft"] = current_vault_text
     with sp2:
         st.caption("📄 **Live ATS Template Preview**")
         st.markdown(render_ats_resume_html(current_vault_text, template_style="classic"), unsafe_allow_html=True)
@@ -166,6 +173,7 @@ else:
         height=460,
         help="Press Ctrl+Enter to apply changes before saving.",
     )
+    st.session_state["_vault_editor_draft"] = current_vault_text
 
 new_res_name = st.text_input(
     "Name for New Resume Profile (Optional — used when clicking '➕ Save as New Resume'):",

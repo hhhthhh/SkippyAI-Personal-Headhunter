@@ -1000,7 +1000,7 @@ def detect_alignment_with_ai(
         except Exception:
             pass
     if not api_key:
-        api_key = os.environ.get("GEMINI_API_KEY", "") or os.environ.get("OPENAI_API_KEY", "")
+        api_key = os.environ.get("USER_API_KEY", "") or os.environ.get("GEMINI_API_KEY", "") or os.environ.get("OPENAI_API_KEY", "")
 
     if not local_base_url:
         try:
@@ -1117,7 +1117,7 @@ def auto_detect_alignment_from_resume(
             except Exception:
                 pass
         if not resolved_key:
-            resolved_key = os.environ.get("GEMINI_API_KEY", "") or os.environ.get("OPENAI_API_KEY", "")
+            resolved_key = os.environ.get("USER_API_KEY", "") or os.environ.get("GEMINI_API_KEY", "") or os.environ.get("OPENAI_API_KEY", "")
 
         is_local = False
         try:

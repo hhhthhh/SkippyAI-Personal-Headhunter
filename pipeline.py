@@ -52,8 +52,9 @@ class PipelineManager:
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
-        # Shared cap so stopping and restarting a batch never stacks >4 concurrent cloud LLM calls
+        # Shared caps so stopping and restarting a batch never stacks >4 LLM calls or >3 LinkedIn scrapes
         self._llm_semaphore = threading.Semaphore(4)
+        self._linkedin_scrape_semaphore = threading.Semaphore(3)
 
         # State attributes
         self.is_running: bool = False
@@ -201,13 +202,14 @@ class PipelineManager:
         matched_resumes: str = "",
     ) -> dict:
         """Saves evaluation results to SQLite and records the run metrics."""
-        resolved_company = preset_company or result.company_name or ""
-        if resolved_company == "Unknown Company":
-            resolved_company = ""
+        clean_preset_company = "" if (preset_company or "").strip() in ("", "Unknown Company") else preset_company.strip()
+        clean_result_company = "" if (result.company_name or "").strip() in ("", "Unknown Company") else result.company_name.strip()
+        resolved_company = clean_preset_company or clean_result_company or ""
 
-        resolved_position = result.position_name or preset_title or "Unknown Role"
-        if preset_title and resolved_position in ("Unknown Role", "Unknown Position", "(Untitled Role)"):
-            resolved_position = preset_title
+        clean_preset_title = "" if (preset_title or "").strip() in ("", "Unknown Title", "LinkedIn Job") else preset_title.strip()
+        resolved_position = result.position_name or clean_preset_title or "Unknown Role"
+        if clean_preset_title and resolved_position in ("Unknown Role", "Unknown Position", "(Untitled Role)"):
+            resolved_position = clean_preset_title
 
         match_data = {
             "Timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -253,25 +255,56 @@ class PipelineManager:
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
         pending = {}
 
+        def _merge_security_flags(pre_list, sec_list):
+            merged = []
+            for fl in (pre_list or []) + (sec_list or []):
+                if fl and fl not in merged:
+                    merged.append(fl)
+            return merged
+
         def _evaluate_guarded(**eval_kwargs):
             if stop_evt.is_set():
-                return None
+                return None, ""
             with self._llm_semaphore:
                 if stop_evt.is_set():
-                    return None
-                return evaluate_job(**eval_kwargs)
+                    return None, ""
+                return evaluate_job(**eval_kwargs), eval_kwargs["job_text"]
+
+        def _scrape_and_evaluate_linkedin(url_: str, pre_flags_: list, **eval_kwargs):
+            if stop_evt.is_set():
+                return None, ""
+            with self._linkedin_scrape_semaphore:
+                if stop_evt.is_set():
+                    return None, ""
+                scraped_text, scraped_flags = scrape_job_with_guard(url_, page=None)
+            if stop_evt.is_set():
+                return None, ""
+            if scraped_text.startswith("Error"):
+                return scraped_text, ""
+            with self._llm_semaphore:
+                if stop_evt.is_set():
+                    return None, ""
+                eval_kwargs["job_text"] = scraped_text
+                eval_kwargs["pre_security_flags"] = _merge_security_flags(pre_flags_, scraped_flags)
+                return evaluate_job(**eval_kwargs), scraped_text
 
         def _drain(block: bool):
             done, _ = concurrent.futures.wait(
                 list(pending), timeout=0.15 if block else 0, return_when=concurrent.futures.FIRST_COMPLETED
             )
             for fut in done:
-                url_, job_text_, p_title, p_company = pending.pop(fut)
+                url_, p_title, p_company = pending.pop(fut)
                 if stop_evt.is_set():
                     continue
                 try:
-                    eval_result = fut.result()
+                    eval_result, job_text_ = fut.result()
                     if eval_result is None or stop_evt.is_set():
+                        continue
+                    if isinstance(eval_result, str):
+                        print(f"[Pipeline Warning] Skipped {url_}: {eval_result}")
+                        with self._lock:
+                            self.failed_jobs += 1
+                            self.last_error = eval_result
                         continue
                     self._persist_evaluation_result(
                         result=eval_result, url=url_, job_text=job_text_, source=source,
@@ -313,7 +346,17 @@ class PipelineManager:
                 if stop_evt.is_set():
                     break
 
-                if raw_text and (len(raw_text.strip()) > 50 or on_item_saved is not None):
+                eval_common = dict(
+                    resume_text=resume_text,
+                    system_instructions=system_instructions,
+                    model_choice=model_choice,
+                    api_key=api_key,
+                    local_base_url=local_base_url,
+                    local_model_name=local_model_name,
+                    skip_guard=True,
+                )
+
+                if raw_text and len(raw_text.strip()) > 50:
                     if isinstance(item, dict) and "security_flags" in item:
                         job_text = raw_text
                         sec_flags = pre_flags
@@ -321,8 +364,17 @@ class PipelineManager:
                         job_text, guard_res = run_posting_guard(raw_text, mode="auto")
                         sec_flags = list(guard_res.get("security_flags") or [])
                 elif normalize_linkedin_job_id(url):
-                    # LinkedIn URLs resolve via fast unauthenticated Guest API first
-                    job_text, sec_flags = scrape_job_with_guard(url, page=None)
+                    # Overlap LinkedIn Guest API scrapes concurrently with LLM calls
+                    pending[executor.submit(
+                        _scrape_and_evaluate_linkedin,
+                        url,
+                        pre_flags,
+                        **eval_common,
+                    )] = (url, preset_title, preset_company)
+                    while len(pending) >= max_workers and not stop_evt.is_set():
+                        _drain(block=True)
+                    _drain(block=False)
+                    continue
                 else:
                     # Try fast static fetch first; lazily launch shared Playwright browser only if needed
                     job_text, sec_flags = scrape_job_with_guard(url, page=shared_page)
@@ -339,24 +391,15 @@ class PipelineManager:
                 if stop_evt.is_set():
                     break
 
-                all_sec_flags = []
-                for fl in pre_flags + (sec_flags or []):
-                    if fl and fl not in all_sec_flags:
-                        all_sec_flags.append(fl)
+                all_sec_flags = _merge_security_flags(pre_flags, sec_flags)
 
                 if not job_text.startswith("Error"):
                     pending[executor.submit(
                         _evaluate_guarded,
-                        resume_text=resume_text,
                         job_text=job_text,
-                        system_instructions=system_instructions,
-                        model_choice=model_choice,
-                        api_key=api_key,
-                        local_base_url=local_base_url,
-                        local_model_name=local_model_name,
                         pre_security_flags=all_sec_flags,
-                        skip_guard=True,
-                    )] = (url, job_text, preset_title, preset_company)
+                        **eval_common,
+                    )] = (url, preset_title, preset_company)
                     # Keep at most max_workers evaluations in flight
                     while len(pending) >= max_workers and not stop_evt.is_set():
                         _drain(block=True)

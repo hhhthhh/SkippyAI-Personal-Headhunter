@@ -2,10 +2,13 @@ import sqlite3
 import os
 import json
 import re
+import threading
 import time
 from datetime import datetime
 from functools import lru_cache
 from urllib.parse import urlparse, parse_qs, parse_qsl, urlencode
+
+_SETTINGS_FILE_LOCK = threading.Lock()
 
 _LINKEDIN_HOST_RE = re.compile(r"(^|\.)linkedin\.com$", re.I)
 _JOB_ID_QUERY_PARAMS = frozenset({
@@ -84,7 +87,7 @@ def _secure_db_file_permissions():
 
 def atomic_write_text(filepath: str, content: str) -> None:
     """Safely writes text to file atomically with 0600 permissions, handling Docker bind mounts."""
-    tmp_file = f"{filepath}.tmp"
+    tmp_file = f"{filepath}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         with open(tmp_file, "w", encoding="utf-8") as f:
             f.write(content)
@@ -614,21 +617,22 @@ def set_setting(key: str, value: str) -> bool:
     clean_val = str(value)
     now_ts = datetime.now().strftime("%Y-%m-%d %H:%M")
 
-    # Update JSON fallback
-    settings_data = {}
-    if os.path.exists(SETTINGS_JSON_FILE):
+    # Update JSON fallback under lock so concurrent writes cannot drop keys
+    with _SETTINGS_FILE_LOCK:
+        settings_data = {}
+        if os.path.exists(SETTINGS_JSON_FILE):
+            try:
+                with open(SETTINGS_JSON_FILE, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                    if isinstance(loaded, dict):
+                        settings_data = loaded
+            except Exception:
+                settings_data = {}
+        settings_data[key] = clean_val
         try:
-            with open(SETTINGS_JSON_FILE, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    settings_data = loaded
+            atomic_write_json(SETTINGS_JSON_FILE, settings_data)
         except Exception:
-            settings_data = {}
-    settings_data[key] = clean_val
-    try:
-        atomic_write_json(SETTINGS_JSON_FILE, settings_data)
-    except Exception:
-        pass
+            pass
 
     conn = get_connection()
     try:
@@ -676,22 +680,6 @@ def get_all_settings() -> dict[str, str]:
         return {}
     finally:
         conn.close()
-
-
-def get_jobs_table_columns(conn: sqlite3.Connection | None = None) -> list[str]:
-    """Returns the list of column names currently defined on the `jobs` table."""
-    own_conn = conn is None
-    active_conn = conn if conn is not None else get_connection()
-    try:
-        cur = active_conn.cursor()
-        cur.execute("PRAGMA table_info(jobs)")
-        return [str(row[1]) for row in cur.fetchall() if row[1]]
-    except Exception as e:
-        print(f"[Database Warning] Error inspecting jobs schema: {e}")
-        return []
-    finally:
-        if own_conn:
-            active_conn.close()
 
 
 def load_resumes_db() -> dict[str, str]:
@@ -851,7 +839,7 @@ def extract_linkedin_job_id(input_str: any) -> str | None:
     trimmed = input_str.strip()
     if not trimmed:
         return None
-    urn_match = re.search(r"urn:li:jobPosting:(\d{6,})", trimmed)
+    urn_match = re.search(r"urn:li:(?:fsd_)?jobPosting:(\d{6,})", trimmed)
     if urn_match:
         return urn_match.group(1)
     if re.match(r"^\d{6,}$", trimmed):
@@ -868,11 +856,13 @@ def extract_linkedin_job_id(input_str: any) -> str | None:
         path_match = re.search(r"/jobs/view/(?:[^/]*-)?(\d{6,})/?$", parsed.path)
         if path_match:
             return path_match.group(1)
-        qs = parse_qs(parsed.query)
-        if "currentJobId" in qs and qs["currentJobId"]:
-            cid = qs["currentJobId"][0].strip()
-            if re.match(r"^\d{6,}$", cid):
-                return cid
+        qs_lower = {k.lower(): v for k, v in parse_qs(parsed.query).items()}
+        for param_name in ("currentjobid", "jobid"):
+            vals = qs_lower.get(param_name)
+            if vals:
+                cid = vals[0].strip()
+                if re.match(r"^\d{6,}$", cid):
+                    return cid
         return None
     slug_match = re.match(r"^[a-z0-9-]*-(\d{6,})$", trimmed, re.I)
     return slug_match.group(1) if slug_match else None
@@ -1270,47 +1260,32 @@ def update_job_field(url: str, field: str, value: str, max_retries: int = 3) -> 
             conn = get_connection()
             try:
                 updated = False
+                candidate_urls = [clean_url] if clean_url else []
+                if clean_url:
+                    alt_url = clean_url.rstrip("/") if clean_url.endswith("/") else clean_url + "/"
+                    if alt_url != clean_url:
+                        candidate_urls.append(alt_url)
                 with conn:
-                    if field == "Application Status":
-                        now_ts = datetime.now().strftime("%Y-%m-%d %H:%M")
-                        if value == "Applied":
-                            cur = conn.execute(
-                                'UPDATE jobs SET "Application Status" = ?, "Status Updated" = ?, '
-                                '"Applied Date" = CASE WHEN "Applied Date" IS NULL OR "Applied Date" = \'\' THEN ? ELSE "Applied Date" END '
-                                'WHERE "URL" = ?',
-                                (value, now_ts, now_ts, clean_url)
-                            )
-                        else:
-                            cur = conn.execute(
-                                'UPDATE jobs SET "Application Status" = ?, "Status Updated" = ? WHERE "URL" = ?',
-                                (value, now_ts, clean_url)
-                            )
-                    else:
-                        cur = conn.execute(f'UPDATE jobs SET "{field}" = ? WHERE "URL" = ?', (value, clean_url))
-
-                    if cur.rowcount > 0:
-                        updated = True
-                    elif clean_url:
-                        # Fallback for minor URL variations (e.g. trailing slash)
-                        alt_url = clean_url.rstrip("/") if clean_url.endswith("/") else clean_url + "/"
+                    for target_url in candidate_urls:
                         if field == "Application Status":
                             now_ts = datetime.now().strftime("%Y-%m-%d %H:%M")
                             if value == "Applied":
-                                cur2 = conn.execute(
+                                cur = conn.execute(
                                     'UPDATE jobs SET "Application Status" = ?, "Status Updated" = ?, '
                                     '"Applied Date" = CASE WHEN "Applied Date" IS NULL OR "Applied Date" = \'\' THEN ? ELSE "Applied Date" END '
                                     'WHERE "URL" = ?',
-                                    (value, now_ts, now_ts, alt_url)
+                                    (value, now_ts, now_ts, target_url)
                                 )
                             else:
-                                cur2 = conn.execute(
+                                cur = conn.execute(
                                     'UPDATE jobs SET "Application Status" = ?, "Status Updated" = ? WHERE "URL" = ?',
-                                    (value, now_ts, alt_url)
+                                    (value, now_ts, target_url)
                                 )
-                            updated = cur2.rowcount > 0
                         else:
-                            cur2 = conn.execute(f'UPDATE jobs SET "{field}" = ? WHERE "URL" = ?', (value, alt_url))
-                            updated = cur2.rowcount > 0
+                            cur = conn.execute(f'UPDATE jobs SET "{field}" = ? WHERE "URL" = ?', (value, target_url))
+                        if cur.rowcount > 0:
+                            updated = True
+                            break
                 if updated and field in ("Application Status", "Company", "Position"):
                     clear_repost_cache()
                 return updated

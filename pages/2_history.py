@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from utils import load_resumes, combine_selected_resumes, render_ats_resume_downloads, navigate_to_page
+from utils import load_resumes, combine_selected_resumes, render_ats_resume_downloads, render_ats_resume_editor_panel, sync_text_editor_state, navigate_to_page
 import database as db
 from evaluator import (
     tailor_resume,
@@ -20,7 +20,6 @@ from evaluator import (
     generate_deep_company_brief,
     generate_docx_from_markdown,
     is_pdf_conversion_available,
-    render_ats_resume_html,
     review_and_refine_document,
     format_audit_report_markdown,
     get_fit_band,
@@ -581,27 +580,7 @@ def _render_document_editor_and_exports(
     audit_warn_key: str,
 ) -> str:
     """Renders the live preview/editor, persistence actions, download buttons, and Regenerate button."""
-    ats_style_key = "clean"
-    if doc_type == "Tailored Resume":
-        style_options = {
-            "clean": "Standard ATS (Clean Arial, Bold Roles)",
-            "harvard": "Harvard Style (Times New Roman, Divider Rules)",
-            "modern": "Modern Slate (Calibri, Compact Margins)",
-        }
-        c_style, _ = st.columns([3.8, 3.2])
-        with c_style:
-            chosen_label = st.selectbox(
-                "🎨 Template Style:",
-                options=list(style_options.values()),
-                index=0,
-                key=f"ats_style_sel_{cache_key}",
-                help="Applies clean, human-designed margins, professional typography, and ATS-friendly headers to your Word and PDF exports.",
-            )
-            ats_style_key = next((k for k, v in style_options.items() if v == chosen_label), "clean")
-
     editor_key = f"edit_{cache_key}"
-    if editor_key not in st.session_state:
-        st.session_state[editor_key] = current_content
 
     safe_doc_type = re.sub(r'[^a-zA-Z0-9_-]', '_', doc_type)
     pos = item.get("Position", "Job")
@@ -609,19 +588,6 @@ def _render_document_editor_and_exports(
     safe_company = re.sub(r'[^a-zA-Z0-9_-]', '_', company) if company and company != "Unknown Company" else ""
     safe_pos = re.sub(r'[^a-zA-Z0-9_-]', '_', pos)
     safe_title = f"{safe_company}_{safe_pos}".strip('_') if safe_company else safe_pos
-
-    view_mode = "✏️ Edit Markdown"
-    if doc_type == "Tailored Resume":
-        col_toggle, _ = st.columns([4.2, 2.8])
-        with col_toggle:
-            view_mode = st.radio(
-                "Display Format:",
-                ["🔀 Live Split View", "📄 Formatted ATS Preview", "✏️ Edit Markdown"],
-                index=0,
-                horizontal=True,
-                key=f"view_mode_{cache_key}",
-                label_visibility="collapsed",
-            )
 
     def _save_edited(text_val: str, notify: bool = False):
         st.session_state[cache_key] = text_val
@@ -632,50 +598,18 @@ def _render_document_editor_and_exports(
             st.toast("✅ Changes applied and saved to database!", icon="💾")
             safe_fragment_rerun()
 
-    def _render_ats_preview_box(padding: str, max_height: str):
-        preview_html = render_ats_resume_html(st.session_state[editor_key], template_style=ats_style_key)
-        st.markdown(
-            f"""
-            <div style="
-                border: 1px solid rgba(128,128,128,0.25);
-                border-radius: 6px;
-                padding: {padding};
-                max-height: {max_height};
-                overflow-y: auto;
-                background: #ffffff;
-                color: #111827;
-                box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1);
-                margin-bottom: 12px;
-            ">
-                {preview_html}
-            </div>
-            """,
-            unsafe_allow_html=True,
+    ats_style_key = "clean"
+    if doc_type == "Tailored Resume":
+        edited_doc, ats_style_key = render_ats_resume_editor_panel(
+            current_content,
+            style_key=f"ats_style_sel_{cache_key}",
+            view_key=f"view_mode_{cache_key}",
+            editor_key=editor_key,
+            apply_key=f"apply_{cache_key}",
+            on_save=_save_edited,
         )
-
-    if doc_type == "Tailored Resume" and view_mode == "🔀 Live Split View":
-        sp1, sp2 = st.columns([1, 1], gap="medium")
-        with sp1:
-            st.caption("✏️ **Markdown Source (Editable)**")
-            edited_doc = st.text_area(
-                "Edit Resume Markdown:",
-                height=580,
-                key=editor_key,
-                label_visibility="collapsed",
-            )
-            col_btn, _ = st.columns([3.2, 2.8])
-            with col_btn:
-                if st.button("💾 Apply Changes", key=f"apply_{cache_key}", type="secondary", width="stretch"):
-                    _save_edited(edited_doc, notify=True)
-            if edited_doc != current_content:
-                _save_edited(edited_doc, notify=False)
-        with sp2:
-            st.caption("📄 **Live ATS Template Preview**")
-            _render_ats_preview_box("24px 28px", "580px")
-    elif doc_type == "Tailored Resume" and view_mode == "📄 Formatted ATS Preview":
-        _render_ats_preview_box("32px 40px", "600px")
-        edited_doc = st.session_state[editor_key]
     else:
+        sync_key = sync_text_editor_state(editor_key, current_content)
         edited_doc = st.text_area(
             f"{doc_type} (Editable):",
             height=420,
@@ -684,8 +618,10 @@ def _render_document_editor_and_exports(
         col_btn, _ = st.columns([2.5, 5.5])
         with col_btn:
             if st.button("💾 Apply Changes", key=f"apply_{cache_key}", type="secondary", width="stretch"):
+                st.session_state[sync_key] = edited_doc
                 _save_edited(edited_doc, notify=True)
         if edited_doc != current_content:
+            st.session_state[sync_key] = edited_doc
             _save_edited(edited_doc, notify=False)
 
     def _handle_regenerate():

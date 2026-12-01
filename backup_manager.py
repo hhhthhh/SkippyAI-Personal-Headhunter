@@ -551,6 +551,76 @@ def _sync_flat_file_mirrors(clear_empty: bool = False) -> None:
             pass
 
 
+def _restore_id_table_rows(conn: sqlite3.Connection, table_name: str, rows: list[dict], mode: str) -> int:
+    """Restores `id`-keyed rows into `table_name` using dynamic column intersection."""
+    valid_cols = _get_table_columns(conn, table_name)
+    verb = "INSERT OR REPLACE" if mode == "replace" else "INSERT OR IGNORE"
+    imported = 0
+    for row in rows:
+        row_id = str(row.get("id") or "").strip()
+        if not row_id:
+            continue
+        insert_cols = [c for c in valid_cols if c in row]
+        if "id" not in insert_cols:
+            insert_cols.insert(0, "id")
+        col_sql = ", ".join(f'"{c}"' for c in insert_cols)
+        placeholders = ", ".join("?" for _ in insert_cols)
+        cur = conn.execute(
+            f"{verb} INTO {table_name} ({col_sql}) VALUES ({placeholders})",
+            tuple(row_id if c == "id" else row.get(c) for c in insert_cols),
+        )
+        if cur.rowcount > 0:
+            imported += 1
+    return imported
+
+
+def _restore_post_commit_artifacts(
+    *,
+    mode: str,
+    inbox_in: list[dict],
+    data_payload: dict,
+    restore_secrets: bool,
+    env_file: str,
+) -> tuple[int, list[str]]:
+    """Refreshes caches, flat-file mirrors, inbox queue, and optional secrets after SQLite commit."""
+    database.clear_repost_cache()
+    try:
+        import evaluator
+        evaluator.clear_model_caches()
+    except Exception:
+        pass
+    database._secure_db_file_permissions()
+    _sync_flat_file_mirrors(clear_empty=(mode == "replace"))
+
+    inbox_imported = 0
+    if mode == "replace":
+        webhook.save_inbox_jobs(inbox_in)
+        inbox_imported = min(len(inbox_in), webhook.MAX_INBOX_SIZE)
+    elif inbox_in:
+        inbox_imported = webhook.merge_inbox_jobs(inbox_in)
+
+    secrets_restored: list[str] = []
+    if restore_secrets and isinstance(data_payload.get("secrets"), dict):
+        raw_secrets = data_payload["secrets"]
+        for key in ALLOWED_SECRET_KEYS:
+            val = str(raw_secrets.get(key) or "").strip().strip("'\"")
+            if not val:
+                continue
+            current_val = (os.environ.get(key) or "").strip().strip("'\"")
+            if mode == "merge" and current_val:
+                continue
+            database.set_env_var_safe(key, val, env_file=env_file)
+            secrets_restored.append(key)
+        if secrets_restored:
+            try:
+                import evaluator
+                evaluator.clear_model_caches()
+            except Exception:
+                pass
+
+    return inbox_imported, secrets_restored
+
+
 def restore_backup_zip(
     zip_bytes: bytes,
     mode: str = "merge",
@@ -787,86 +857,19 @@ def restore_backup_zip(
                     (onboarding_val, now_ts),
                 )
 
-            # 6. Scraper results
-            valid_scraper_cols = _get_table_columns(conn, "scraper_results")
-            for row in scraper_in:
-                row_id = str(row.get("id") or "").strip()
-                if not row_id:
-                    continue
-                insert_cols = [c for c in valid_scraper_cols if c in row]
-                if "id" not in insert_cols:
-                    insert_cols.insert(0, "id")
-                col_sql = ", ".join(f'"{c}"' for c in insert_cols)
-                placeholders = ", ".join("?" for _ in insert_cols)
-                verb = "INSERT OR REPLACE" if mode == "replace" else "INSERT OR IGNORE"
-                cur = conn.execute(
-                    f"{verb} INTO scraper_results ({col_sql}) VALUES ({placeholders})",
-                    tuple(row_id if c == "id" else row.get(c) for c in insert_cols),
-                )
-                if cur.rowcount > 0:
-                    scraper_imported += 1
-
-            # 7. Seen postings
-            valid_seen_cols = _get_table_columns(conn, "seen_postings")
-            for row in seen_in:
-                row_id = str(row.get("id") or "").strip()
-                if not row_id:
-                    continue
-                insert_cols = [c for c in valid_seen_cols if c in row]
-                if "id" not in insert_cols:
-                    insert_cols.insert(0, "id")
-                col_sql = ", ".join(f'"{c}"' for c in insert_cols)
-                placeholders = ", ".join("?" for _ in insert_cols)
-                verb = "INSERT OR REPLACE" if mode == "replace" else "INSERT OR IGNORE"
-                cur = conn.execute(
-                    f"{verb} INTO seen_postings ({col_sql}) VALUES ({placeholders})",
-                    tuple(row_id if c == "id" else row.get(c) for c in insert_cols),
-                )
-                if cur.rowcount > 0:
-                    seen_imported += 1
+            # 6. Scraper results & 7. Seen postings
+            scraper_imported = _restore_id_table_rows(conn, "scraper_results", scraper_in, mode)
+            seen_imported = _restore_id_table_rows(conn, "seen_postings", seen_in, mode)
     finally:
         conn.close()
 
-    database.clear_repost_cache()
-    database._secure_db_file_permissions()
-    _sync_flat_file_mirrors(clear_empty=(mode == "replace"))
-
-    # 8. Inbox jobs
-    inbox_imported = 0
-    if mode == "replace":
-        webhook.save_inbox_jobs(inbox_in)
-        inbox_imported = min(len(inbox_in), webhook.MAX_INBOX_SIZE)
-    elif inbox_in:
-        current_inbox = webhook.load_inbox_jobs()
-        existing_norm_urls = {
-            database.normalize_job_url(str(j.get("url") or ""))
-            for j in current_inbox
-            if str(j.get("url") or "").strip()
-        }
-        merged_inbox = list(current_inbox)
-        for item in inbox_in:
-            norm_u = database.normalize_job_url(str(item.get("url") or ""))
-            if norm_u and norm_u in existing_norm_urls:
-                continue
-            merged_inbox.append(item)
-            if norm_u:
-                existing_norm_urls.add(norm_u)
-            inbox_imported += 1
-        webhook.save_inbox_jobs(merged_inbox)
-
-    # 9. Optional secrets restore (never touches auth credentials)
-    secrets_restored: list[str] = []
-    if restore_secrets and isinstance(data_payload.get("secrets"), dict):
-        raw_secrets = data_payload["secrets"]
-        for key in ALLOWED_SECRET_KEYS:
-            val = str(raw_secrets.get(key) or "").strip().strip("'\"")
-            if not val:
-                continue
-            current_val = (os.environ.get(key) or "").strip().strip("'\"")
-            if mode == "merge" and current_val:
-                continue
-            database.set_env_var_safe(key, val, env_file=env_file)
-            secrets_restored.append(key)
+    inbox_imported, secrets_restored = _restore_post_commit_artifacts(
+        mode=mode,
+        inbox_in=inbox_in,
+        data_payload=data_payload,
+        restore_secrets=restore_secrets,
+        env_file=env_file,
+    )
 
     return {
         "mode": mode,
