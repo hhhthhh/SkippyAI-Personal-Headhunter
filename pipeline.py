@@ -206,7 +206,7 @@ class PipelineManager:
         clean_result_company = "" if (result.company_name or "").strip() in ("", "Unknown Company") else result.company_name.strip()
         resolved_company = clean_preset_company or clean_result_company or ""
 
-        clean_preset_title = "" if (preset_title or "").strip() in ("", "Unknown Title", "LinkedIn Job") else preset_title.strip()
+        clean_preset_title = "" if (preset_title or "").strip() in ("", "Unknown Title", "LinkedIn Job", "Indeed Job", "Job Post Details") else preset_title.strip()
         resolved_position = result.position_name or clean_preset_title or "Unknown Role"
         if clean_preset_title and resolved_position in ("Unknown Role", "Unknown Position", "(Untitled Role)"):
             resolved_position = clean_preset_title
@@ -293,7 +293,7 @@ class PipelineManager:
                 list(pending), timeout=0.15 if block else 0, return_when=concurrent.futures.FIRST_COMPLETED
             )
             for fut in done:
-                url_, p_title, p_company = pending.pop(fut)
+                url_, p_title, p_company, item_source_ = pending.pop(fut)
                 if stop_evt.is_set():
                     continue
                 try:
@@ -307,7 +307,7 @@ class PipelineManager:
                             self.last_error = eval_result
                         continue
                     self._persist_evaluation_result(
-                        result=eval_result, url=url_, job_text=job_text_, source=source,
+                        result=eval_result, url=url_, job_text=job_text_, source=item_source_,
                         preset_title=p_title, preset_company=p_company, matched_resumes=matched_resumes,
                     )
                     if on_item_saved:
@@ -330,6 +330,8 @@ class PipelineManager:
                     preset_company = item.get("company", "")
                     raw_text = item.get("raw_text") or item.get("description", "")
                     pre_flags = list(item.get("security_flags") or [])
+                    item_raw_source = str(item.get("source") or "").lower()
+                    item_source = "Indeed" if ("indeed" in item_raw_source or db.extract_indeed_job_key(url)) else source
                     display_label = f"{preset_title} ({preset_company})" if preset_title and preset_company else (preset_title or url)
                 else:
                     url = str(item)
@@ -337,6 +339,7 @@ class PipelineManager:
                     preset_company = ""
                     raw_text = ""
                     pre_flags = []
+                    item_source = "Indeed" if db.extract_indeed_job_key(url) else source
                     display_label = url
 
                 with self._lock:
@@ -370,11 +373,14 @@ class PipelineManager:
                         url,
                         pre_flags,
                         **eval_common,
-                    )] = (url, preset_title, preset_company)
+                    )] = (url, preset_title, preset_company, item_source)
                     while len(pending) >= max_workers and not stop_evt.is_set():
                         _drain(block=True)
                     _drain(block=False)
                     continue
+                elif db.extract_indeed_job_key(url):
+                    job_text = "Error: Indeed posting description was not captured in the browser. Open the posting on Indeed and re-capture with the Skippy extension."
+                    sec_flags = []
                 else:
                     # Try fast static fetch first; lazily launch shared Playwright browser only if needed
                     job_text, sec_flags = scrape_job_with_guard(url, page=shared_page)
@@ -399,7 +405,7 @@ class PipelineManager:
                         job_text=job_text,
                         pre_security_flags=all_sec_flags,
                         **eval_common,
-                    )] = (url, preset_title, preset_company)
+                    )] = (url, preset_title, preset_company, item_source)
                     # Keep at most max_workers evaluations in flight
                     while len(pending) >= max_workers and not stop_evt.is_set():
                         _drain(block=True)

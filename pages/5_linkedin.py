@@ -26,11 +26,11 @@ def is_backend_live(port=WEBHOOK_PORT):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         return s.connect_ex(('127.0.0.1', port)) == 0
 
-st.title("🔗 LinkedIn Extension Inbox")
+st.title("🔗 Extension Inbox")
 col_desc, col_back = st.columns([4, 1.4])
 with col_desc:
     st.markdown(
-        "**Send Jobs from LinkedIn:** Use our browser extension to send job listings straight from LinkedIn into Skippy with a right-click. "
+        "**Send Jobs from LinkedIn or Indeed:** Use the Skippy browser extension to capture listings straight from LinkedIn or Indeed with a right-click or toolbar click. "
         "They'll wait in this inbox until you're ready to review them with AI."
     )
 with col_back:
@@ -111,10 +111,20 @@ def render_auto_inbox():
                     snippet = clean_text[:500] + "..." if len(clean_text) > 500 else clean_text
                     st.markdown(f"**Description Snippet:**\n> {snippet}")
                 else:
-                    st.caption(
-                        "⚡ Captured from LinkedIn search results — full job description will be fetched automatically "
-                        "when you click **Review All Inbox Jobs**."
+                    is_indeed_item = (
+                        "indeed" in str(job.get("source") or "").lower()
+                        or "indeed.com" in raw_url.lower()
                     )
+                    if is_indeed_item:
+                        st.caption(
+                            "⚠️ Indeed description was not captured — open the posting on Indeed "
+                            "and re-capture so Skippy can review it."
+                        )
+                    else:
+                        st.caption(
+                            "⚡ Captured from LinkedIn search results — full job description will be fetched automatically "
+                            "when you click **Review All Inbox Jobs**."
+                        )
                 
                 url_digest = hashlib.sha256(raw_url.encode("utf-8", errors="ignore")).hexdigest()[:12]
                 if st.button("🗑️ Remove from Queue", key=f"remove_job_{i}_{url_digest}"):
@@ -201,7 +211,7 @@ def render_auto_inbox():
                        - Open `about:debugging#/runtime/this-firefox`.
                        - Click **Load Temporary Add-on...** and select `manifest.json` inside the `skippy-extension` folder.
                     4. **Authorize the Extension (One Time):** Click the **Skippy Job Catcher** icon in your browser toolbar, paste the **Extension Auth Token** shown below, and click **Save Token**.
-                    5. **Capture Single or Full-Page Listings:** On a LinkedIn Jobs page, either right-click and choose **📋 Send All Listings on Page to Skippy** (or use the extension toolbar popup's **📋 Capture All Listings on This Page** button) to queue every listing on the page at once, or choose **⚡ Send Listing to Skippy** for one posting.
+                    5. **Capture Single or Full-Page Listings:** On a **LinkedIn** or **Indeed** Jobs page, right-click and choose **📋 Send All Listings on Page to Skippy** (or click **📋 Capture All Listings on This Page** in the extension popup) to queue listings at once, or choose **⚡ Send Listing to Skippy** for the active posting.
                     """)
 
     with st.expander("🔑 Extension Auth Token (Required by Skippy Job Catcher v1.5+)", expanded=not bool(pending_jobs)):

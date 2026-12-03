@@ -298,7 +298,7 @@ with st.container(border=True):
     with col_source:
         source_filter = st.selectbox(
             "Source Board:",
-            ["All Sources", "🕸️ Scraper", "🔗 LinkedIn", "📝 Manual"],
+            ["All Sources", "🕸️ Scraper", "🔗 LinkedIn", "💼 Indeed", "📝 Manual"],
             key="history_source_filter",
         )
     with col_fit:
@@ -329,6 +329,8 @@ if source_filter == "🕸️ Scraper":
     filtered_df = filtered_df[filtered_df["Clean_Source"] == "Scraper"]
 elif source_filter == "🔗 LinkedIn":
     filtered_df = filtered_df[filtered_df["Clean_Source"] == "LinkedIn"]
+elif source_filter == "💼 Indeed":
+    filtered_df = filtered_df[filtered_df["Clean_Source"] == "Indeed"]
 elif source_filter == "📝 Manual":
     filtered_df = filtered_df[filtered_df["Clean_Source"] == "Manual"]
 

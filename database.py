@@ -11,6 +11,7 @@ from urllib.parse import urlparse, parse_qs, parse_qsl, urlencode
 _SETTINGS_FILE_LOCK = threading.Lock()
 
 _LINKEDIN_HOST_RE = re.compile(r"(^|\.)linkedin\.com$", re.I)
+_INDEED_HOST_RE = re.compile(r"(^|\.)indeed\.[a-z]{2,3}(?:\.[a-z]{2})?$", re.I)
 _JOB_ID_QUERY_PARAMS = frozenset({
     "gh_jid",
     "jobid",
@@ -20,6 +21,8 @@ _JOB_ID_QUERY_PARAMS = frozenset({
     "jid",
     "posting",
     "currentjobid",
+    "jk",
+    "vjk",
 })
 
 DB_FILE = "skippy.db"
@@ -868,6 +871,33 @@ def extract_linkedin_job_id(input_str: any) -> str | None:
     return slug_match.group(1) if slug_match else None
 
 
+def extract_indeed_job_key(input_str: any) -> str | None:
+    """Extracts canonical Indeed job key (`jk` / `vjk`) from an Indeed URL."""
+    if not input_str or not isinstance(input_str, str):
+        return None
+    trimmed = input_str.strip()
+    if not trimmed:
+        return None
+    has_scheme = bool(re.match(r"^https?://", trimmed, re.I))
+    if not (has_scheme or re.match(r"^[a-z0-9.-]+\.[a-z]{2,}(/|$)", trimmed, re.I)):
+        return None
+    try:
+        parsed = urlparse(trimmed if has_scheme else f"https://{trimmed}")
+    except Exception:
+        return None
+    hostname = parsed.hostname or ""
+    if not _INDEED_HOST_RE.search(hostname):
+        return None
+    qs_lower = {k.lower(): v for k, v in parse_qs(parsed.query).items()}
+    for param_name in ("vjk", "jk"):
+        vals = qs_lower.get(param_name)
+        if vals:
+            key = vals[0].strip()
+            if re.match(r"^[a-zA-Z0-9_-]{8,32}$", key):
+                return key.lower()
+    return None
+
+
 def normalize_job_url(url: any) -> str:
     """Normalizes a job URL by stripping tracking params and trailing slashes while preserving job-ID query params."""
     if not url or not isinstance(url, str):
@@ -875,6 +905,19 @@ def normalize_job_url(url: any) -> str:
     clean = url.strip()
     if not clean:
         return ""
+    indeed_jk = extract_indeed_job_key(clean)
+    if indeed_jk:
+        try:
+            has_scheme = bool(re.match(r"^https?://", clean, re.I))
+            parsed = urlparse(clean if has_scheme else f"https://{clean}")
+            host = (parsed.hostname or "www.indeed.com").lower()
+            if host.startswith("indeed."):
+                host = f"www.{host}"
+            elif host.startswith("m.indeed."):
+                host = f"www.{host[2:]}"
+            return f"https://{host}/viewjob?jk={indeed_jk}"
+        except Exception:
+            pass
     base, _, rest = clean.partition("?")
     base = base.split("#")[0].rstrip("/").lower()
     if not rest:
