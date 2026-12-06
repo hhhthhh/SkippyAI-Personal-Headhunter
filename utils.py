@@ -848,7 +848,6 @@ def navigate_to_page(page_path: str) -> None:
     st.rerun()
 
 
-@st.fragment(run_every="2s")
 def render_auto_scroll_script(target_id: str, nonce: int, fallback_top: bool = False) -> None:
     """Emits a 1px iframe helper that smoothly scrolls the parent Streamlit view to `target_id`."""
     js_target = json.dumps(str(target_id))
@@ -896,6 +895,7 @@ def render_auto_scroll_script(target_id: str, nonce: int, fallback_top: bool = F
     )
 
 
+@st.fragment(run_every="2s")
 def _render_running_top_pipeline_banner():
     """Polls active background evaluation progress every 2 seconds."""
     if check_and_handle_pipeline_completion():
@@ -909,8 +909,10 @@ def _render_running_top_pipeline_banner():
     is_stopping = status.get("is_stopping", False)
     total = max(status.get("total", 1), 1)
     completed = status.get("completed", 0)
-    remaining = max(total - completed, 0)
-    prog = min(completed / total, 1.0)
+    failed = status.get("failed", 0)
+    processed = min(completed + failed, total)
+    remaining = max(total - processed, 0)
+    prog = min(processed / total, 1.0)
     cur = status.get("current_job", "Initializing...")
     source = status.get("source", "Job Evaluation")
 
@@ -999,12 +1001,12 @@ def _render_running_top_pipeline_banner():
 
         # Key live metrics
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Evaluated", f"{completed} / {total}")
+        c1.metric("Evaluated", f"{completed} / {total}" if not failed else f"{processed} / {total} ({failed} skipped)")
         c2.metric("Progress", f"{int(prog * 100)}%")
         c3.metric("Remaining", f"{remaining}")
         c4.metric("Source", source)
 
-        st.progress(prog, text=f"Evaluating role {min(completed + 1, total)} of {total} ({int(prog * 100)}% complete)...")
+        st.progress(prog, text=f"Evaluating role {min(processed + 1, total)} of {total} ({int(prog * 100)}% complete)...")
 
         escaped_cur = html.escape(cur)
         st.markdown(
@@ -1139,8 +1141,10 @@ def _render_running_pipeline_sidebar_status():
         else:
             total = max(status.get("total", 1), 1)
             completed = status.get("completed", 0)
-            prog = min(completed / total, 1.0)
-            st.markdown(f"⚡ **Pipeline:** {completed}/{total} Jobs")
+            failed = status.get("failed", 0)
+            processed = min(completed + failed, total)
+            prog = min(processed / total, 1.0)
+            st.markdown(f"⚡ **Pipeline:** {processed}/{total} Jobs")
             st.progress(prog)
             if st.button("🛑 Stop Review", key="btn_cancel_global_pipeline", width="stretch"):
                 pipeline_manager.cancel()
