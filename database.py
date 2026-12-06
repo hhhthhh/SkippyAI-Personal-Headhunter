@@ -1209,6 +1209,8 @@ def _resolve_canonical_job_url(conn: sqlite3.Connection, raw_url: str) -> str:
 
     if incoming_lid:
         return f"https://www.linkedin.com/jobs/view/{incoming_lid}"
+    if extract_indeed_job_key(clean) and incoming_norm:
+        return incoming_norm
     if clean.lower().startswith(("http://", "https://")):
         return clean.rstrip("/")
     return clean

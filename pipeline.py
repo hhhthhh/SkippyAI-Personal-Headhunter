@@ -241,6 +241,16 @@ class PipelineManager:
             self.completed_jobs += 1
         return match_data
 
+    @staticmethod
+    def _resolve_item_source(url: str, item_raw_source: str, default_source: str) -> str:
+        """Resolves per-item board source so mixed inbox batches still tag LinkedIn/Indeed individually."""
+        raw_low = (item_raw_source or "").lower()
+        if "indeed" in raw_low or db.extract_indeed_job_key(url):
+            return "Indeed"
+        if "linkedin" in raw_low or normalize_linkedin_job_id(url):
+            return "LinkedIn"
+        return default_source
+
     def _run_url_worker(
         self, urls, resume_text, system_instructions, model_choice,
         api_key, local_base_url, local_model_name, source, matched_resumes="",
@@ -330,8 +340,7 @@ class PipelineManager:
                     preset_company = item.get("company", "")
                     raw_text = item.get("raw_text") or item.get("description", "")
                     pre_flags = list(item.get("security_flags") or [])
-                    item_raw_source = str(item.get("source") or "").lower()
-                    item_source = "Indeed" if ("indeed" in item_raw_source or db.extract_indeed_job_key(url)) else source
+                    item_source = self._resolve_item_source(url, str(item.get("source") or ""), source)
                     display_label = f"{preset_title} ({preset_company})" if preset_title and preset_company else (preset_title or url)
                 else:
                     url = str(item)
@@ -339,7 +348,7 @@ class PipelineManager:
                     preset_company = ""
                     raw_text = ""
                     pre_flags = []
-                    item_source = "Indeed" if db.extract_indeed_job_key(url) else source
+                    item_source = self._resolve_item_source(url, "", source)
                     display_label = url
 
                 with self._lock:

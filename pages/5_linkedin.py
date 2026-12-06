@@ -16,8 +16,24 @@ from utils import (
     combine_selected_resumes,
 )
 
+from database import extract_indeed_job_key
 from webhook import INBOX_FILE, load_inbox_jobs, save_inbox_jobs, remove_inbox_job_by_url, get_or_create_webhook_token
 from pipeline import pipeline_manager
+
+
+def _is_indeed_inbox_job(job: dict) -> bool:
+    return "indeed" in str(job.get("source") or "").lower() or bool(extract_indeed_job_key(str(job.get("url") or "")))
+
+
+def _resolve_inbox_batch_source(jobs: list[dict]) -> str:
+    if not jobs:
+        return "Extension Inbox"
+    indeed_flags = [_is_indeed_inbox_job(j) for j in jobs]
+    if all(indeed_flags):
+        return "Indeed"
+    if not any(indeed_flags):
+        return "LinkedIn"
+    return "Extension Inbox"
 
 WEBHOOK_PORT = int(os.environ.get("SKIPPY_WEBHOOK_PORT", "8000"))
 
@@ -111,11 +127,7 @@ def render_auto_inbox():
                     snippet = clean_text[:500] + "..." if len(clean_text) > 500 else clean_text
                     st.markdown(f"**Description Snippet:**\n> {snippet}")
                 else:
-                    is_indeed_item = (
-                        "indeed" in str(job.get("source") or "").lower()
-                        or "indeed.com" in raw_url.lower()
-                    )
-                    if is_indeed_item:
+                    if _is_indeed_inbox_job(job):
                         st.caption(
                             "⚠️ Indeed description was not captured — open the posting on Indeed "
                             "and re-capture so Skippy can review it."
@@ -157,7 +169,7 @@ def render_auto_inbox():
                         api_key=st.session_state.get("user_api_key", ""),
                         local_base_url=st.session_state.get("local_base_url", ""),
                         local_model_name=st.session_state.get("local_model_name", ""),
-                        source="LinkedIn",
+                        source=_resolve_inbox_batch_source(pending_jobs),
                         matched_resumes=", ".join(chosen_resumes),
                     )
                     if started:

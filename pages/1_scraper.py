@@ -476,43 +476,43 @@ if selected_mode == MODE_SEARCH:
             }
 
             TABLE_COLUMNS = ["Status", "Title", "Company", "Signals", "Location", "Posted", "URL"]
-            table_rows = []
-            for idx, j in enumerate(displayed_jobs):
-                st_badge = status_badge_map.get(j.get("status"), "🆕 New")
-                risk = db.check_repost_risk(j.get("company", ""), j.get("title", ""), j.get("url", ""))
-                if risk and risk.get("is_ghost_risk"):
-                    signals = risk.get("badge_text", "👻 Relisted")
-                elif risk:
-                    signals = risk.get("badge_text", "🔄 Relisted")
-                else:
-                    signals = "✨ Fresh"
-
-                table_rows.append({
-                    "Status": st_badge,
-                    "Title": j.get("title", ""),
-                    "Company": j.get("company", ""),
-                    "Signals": signals,
-                    "Location": j.get("location", ""),
-                    "Posted": j.get("date", "—"),
-                    "URL": j.get("url", ""),
-                    "_orig_idx": idx,
-                })
-
-            preview_df = pd.DataFrame(table_rows, columns=TABLE_COLUMNS)
-            if preview_df.empty:
+            if not displayed_jobs:
                 st.info("ℹ️ No job postings found matching this filter view.")
+                selected_indices = []
+            else:
+                table_rows = []
+                for j in displayed_jobs:
+                    st_badge = status_badge_map.get(j.get("status"), "🆕 New")
+                    risk = db.check_repost_risk(j.get("company", ""), j.get("title", ""), j.get("url", ""))
+                    if risk and risk.get("is_ghost_risk"):
+                        signals = risk.get("badge_text", "👻 Relisted")
+                    elif risk:
+                        signals = risk.get("badge_text", "🔄 Relisted")
+                    else:
+                        signals = "✨ Fresh"
 
-            selection_event = st.dataframe(
-                preview_df[TABLE_COLUMNS],
-                width="stretch",
-                on_select="rerun",
-                selection_mode="multi-row",
-                column_config={"URL": st.column_config.LinkColumn("Posting Link")},
-                key="scraper_inpage_preview_table",
-                alt="Discovered job postings queue",
-            )
+                    table_rows.append({
+                        "Status": st_badge,
+                        "Title": j.get("title", ""),
+                        "Company": j.get("company", ""),
+                        "Signals": signals,
+                        "Location": j.get("location", ""),
+                        "Posted": j.get("date", "—"),
+                        "URL": j.get("url", ""),
+                    })
 
-            selected_indices = selection_event.selection.rows if selection_event and selection_event.selection else []
+                preview_df = pd.DataFrame(table_rows, columns=TABLE_COLUMNS)
+                selection_event = st.dataframe(
+                    preview_df[TABLE_COLUMNS],
+                    width="stretch",
+                    on_select="rerun",
+                    selection_mode="multi-row",
+                    column_config={"URL": st.column_config.LinkColumn("Posting Link")},
+                    key="scraper_inpage_preview_table",
+                    alt="Discovered job postings queue",
+                )
+
+                selected_indices = selection_event.selection.rows if selection_event and selection_event.selection else []
             b_col1, b_col2, b_col3, b_col4 = st.columns([2, 2, 1.5, 1])
 
             with b_col1:
