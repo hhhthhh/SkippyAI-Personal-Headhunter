@@ -4,6 +4,7 @@ import json
 import random
 import re
 import socket
+import threading
 import time
 from datetime import datetime
 from typing import Optional, List, Dict, Any, Tuple
@@ -116,6 +117,17 @@ _NAT64_PREFIX_1 = ipaddress.ip_network("64:ff9b::/96")
 _NAT64_PREFIX_2 = ipaddress.ip_network("64:ff9b:1::/48")
 _IPV4_TRANSLATED_PREFIX = ipaddress.ip_network("::ffff:0:0/96")
 
+_DNS_SAFETY_CACHE: dict[tuple[str, bool], tuple[float, bool]] = {}
+_DNS_CACHE_LOCK = threading.Lock()
+_DNS_CACHE_TTL_SECONDS = 60.0
+_DNS_CACHE_MAX_ENTRIES = 512
+
+
+def clear_dns_cache() -> None:
+    """Clears the short-TTL hostname DNS safety cache."""
+    with _DNS_CACHE_LOCK:
+        _DNS_SAFETY_CACHE.clear()
+
 
 def _is_global_ip(ip_obj) -> bool:
     """Returns True iff IP (including mapped, NAT64, and IPv4-translated addresses) is globally routable."""
@@ -191,21 +203,33 @@ def is_safe_url(url: str, allow_unresolved: bool = False) -> bool:
         except ValueError:
             pass
 
-        # For domain names, resolve to IP addresses and ensure all are globally routable
+        # For domain names, resolve to IP addresses (with short-TTL cache) and ensure all are globally routable
+        cache_key = (hostname_lower, bool(allow_unresolved))
+        now_mono = time.monotonic()
+        with _DNS_CACHE_LOCK:
+            cached = _DNS_SAFETY_CACHE.get(cache_key)
+            if cached and cached[0] > now_mono:
+                return cached[1]
+
+        resolved_safe = True
         try:
             addr_info = socket.getaddrinfo(hostname_lower, None)
             if not addr_info:
-                return False
-            for item in addr_info:
-                ip = ipaddress.ip_address(item[4][0])
-                if not _is_global_ip(ip):
-                    return False
+                resolved_safe = False
+            else:
+                for item in addr_info:
+                    ip = ipaddress.ip_address(item[4][0])
+                    if not _is_global_ip(ip):
+                        resolved_safe = False
+                        break
         except (socket.gaierror, socket.herror, OSError):
-            if allow_unresolved and "." in hostname_lower:
-                return True
-            return False
+            resolved_safe = bool(allow_unresolved and "." in hostname_lower)
 
-        return True
+        with _DNS_CACHE_LOCK:
+            if len(_DNS_SAFETY_CACHE) >= _DNS_CACHE_MAX_ENTRIES:
+                _DNS_SAFETY_CACHE.clear()
+            _DNS_SAFETY_CACHE[cache_key] = (now_mono + _DNS_CACHE_TTL_SECONDS, resolved_safe)
+        return resolved_safe
     except Exception:
         return False
 
@@ -220,7 +244,7 @@ def _linkedin_guest_fetch(url: str, max_retries: int = 4) -> str:
     }
     delay = 0.5
     for attempt in range(max_retries + 1):
-        resp = _http_get(url, headers=headers, timeout=15, stream=True)
+        resp = _http_get(url, headers=headers, timeout=(5, 12), stream=True)
         if resp.status_code == 404:
             if callable(getattr(resp, "close", None)):
                 resp.close()
@@ -438,12 +462,14 @@ def search_linkedin_guest(
     evaluated_ids: Optional[set] = None,
     seen_ids: Optional[set] = None,
     max_search_pages: int = 10,
+    max_elapsed_seconds: float = 20.0,
 ) -> List[Dict[str, Any]]:
     """
     Searches live LinkedIn job postings using the unauthenticated jobs-guest endpoint.
     Pages through search results until `limit` NEW (unevaluated, unseen) postings are
-    discovered or `max_search_pages` is reached. Returns all encountered postings
-    tagged with their respective status ('evaluated', 'seen', 'new').
+    discovered, `max_search_pages` is reached, 3 consecutive pages yield 0 new postings,
+    or `max_elapsed_seconds` elapses. Returns all encountered postings tagged with
+    their respective status ('evaluated', 'seen', 'new').
     """
     work_type_map = {
         "remote": "2",
@@ -458,11 +484,16 @@ def search_linkedin_guest(
     new_count = 0
     collected: List[Dict[str, Any]] = []
     seen_in_batch = set()
-    current_page = max(1, int(page))
+    start_offset = max(0, (max(1, int(page)) - 1) * 10)
     eval_set = evaluated_ids or set()
     seen_set = seen_ids or set()
+    started_at = time.monotonic()
+    consecutive_zero_new = 0
 
-    for _ in range(max_search_pages):
+    for page_idx in range(max_search_pages):
+        if page_idx > 0 and max_elapsed_seconds > 0 and (time.monotonic() - started_at) >= max_elapsed_seconds:
+            break
+
         params: Dict[str, str] = {}
         if query and query.strip():
             params["keywords"] = query.strip()
@@ -472,14 +503,20 @@ def search_linkedin_guest(
             params["f_TPR"] = tpr
         if wt:
             params["f_WT"] = wt
-        params["start"] = str((current_page - 1) * 10)
+        params["start"] = str(start_offset)
 
         url = f"{LINKEDIN_SEARCH_URL}?{urlencode(params)}"
-        raw_html = _linkedin_guest_fetch(url)
+        try:
+            raw_html = _linkedin_guest_fetch(url, max_retries=2)
+        except RuntimeError:
+            if collected:
+                break
+            raise
         cards = parse_linkedin_guest_cards(raw_html)
         if not cards:
             break
 
+        page_new = 0
         for card in cards:
             cid = card["id"]
             if cid not in seen_in_batch:
@@ -499,13 +536,21 @@ def search_linkedin_guest(
 
                 if status == "new":
                     new_count += 1
+                    page_new += 1
                     if new_count >= target_new:
                         return collected
 
+        if page_new == 0:
+            consecutive_zero_new += 1
+            if consecutive_zero_new >= 3:
+                break
+        else:
+            consecutive_zero_new = 0
+
         if len(cards) < 10:
             break
-        current_page += 1
-        time.sleep(0.35)
+        start_offset += len(cards)
+        time.sleep(0.25)
 
     return collected
 
@@ -583,15 +628,18 @@ def search_freehire_jobs(
         delay = 0.5
         payload = None
         for attempt in range(4):
-            resp = _http_get(url, headers=headers, timeout=15)
+            resp = _http_get(url, headers=headers, timeout=(5, 12), stream=True)
             if resp.status_code == 429 or resp.status_code >= 500:
+                status_code = resp.status_code
+                if callable(getattr(resp, "close", None)):
+                    resp.close()
                 if attempt == 3:
-                    raise RuntimeError(f"FreeHire API rate-limited or unavailable (HTTP {resp.status_code}).")
+                    raise RuntimeError(f"FreeHire API rate-limited or unavailable (HTTP {status_code}).")
                 time.sleep(delay + random.uniform(0.0, 0.3))
                 delay = min(delay * 2, 5.0)
                 continue
             resp.raise_for_status()
-            payload = resp.json()
+            payload = _read_bounded_json(resp, MAX_ATS_JSON_BYTES)
             break
 
         if not payload or not isinstance(payload, dict):
@@ -635,8 +683,12 @@ def search_freehire_jobs(
             skills_list = item.get("skills") or []
 
             raw_desc = item.get("description") or ""
-            cleaned_desc, guard_findings = run_posting_guard(raw_desc, mode="auto")
-            security_flags = list(guard_findings.get("security_flags") or [])
+            if status == "new" and raw_desc:
+                cleaned_desc, guard_findings = run_posting_guard(raw_desc, mode="auto")
+                security_flags = list(guard_findings.get("security_flags") or [])
+            else:
+                cleaned_desc = raw_desc
+                security_flags = []
 
             reality = item.get("reality") or {}
             if item.get("closed_at"):
@@ -876,37 +928,42 @@ def scrape_universal_search_results(search_url: str) -> list[str]:
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            page = browser.new_page(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-            _attach_ssrf_route_guard(page)
+            try:
+                page = browser.new_page(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                _attach_ssrf_route_guard(page)
 
-            # Tell Playwright not to wait for background analytics/ads
-            page.goto(search_url, wait_until="domcontentloaded", timeout=20000)
-            current_url = getattr(page, "url", None)
-            if isinstance(current_url, str) and current_url and not is_safe_url(current_url):
-                browser.close()
-                _log_scraper_error(f"Disallowed redirect target: {current_url}")
-                return []
-            
-            # Wait specifically for links to appear
-            page.wait_for_selector("a", timeout=10000)
-            
-            all_links = page.eval_on_selector_all("a", "elements => elements.map(e => e.href)")
-            valid_keywords = [
-                '/job/', '/jobs/', '/careers/', '/posting/', '/position/',
-                'reqid=', '/role/', '/opening/', '/openings/', '/opportunity/',
-                '/opportunities/', '/remote-jobs/', '/remote-job/'
-            ]
-            
-            for link in all_links:
-                if any(keyword in link.lower() for keyword in valid_keywords):
+                # Tell Playwright not to wait for background analytics/ads
+                page.goto(search_url, wait_until="domcontentloaded", timeout=20000)
+                current_url = getattr(page, "url", None)
+                if isinstance(current_url, str) and current_url and not is_safe_url(current_url):
+                    _log_scraper_error(f"Disallowed redirect target: {current_url}")
+                    return []
+
+                # Wait specifically for links to appear
+                page.wait_for_selector("a", timeout=10000)
+
+                all_links = page.eval_on_selector_all("a", "elements => elements.map(e => e.href)")
+                valid_keywords = (
+                    '/job/', '/jobs/', '/careers/', '/posting/', '/position/',
+                    'reqid=', '/role/', '/opening/', '/openings/', '/opportunity/',
+                    '/opportunities/', '/remote-jobs/', '/remote-job/'
+                )
+
+                candidate_links = list(dict.fromkeys(
+                    link for link in all_links
+                    if isinstance(link, str) and any(keyword in link.lower() for keyword in valid_keywords)
+                ))
+                for link in candidate_links:
                     if is_safe_url(link):
                         job_urls.append(link)
-                    
-            job_urls = list(dict.fromkeys(job_urls))
-            browser.close()
+            finally:
+                try:
+                    browser.close()
+                except Exception:
+                    pass
     except Exception as e:
         _log_scraper_error(f"Error scraping search page: {str(e)}")
-        
+
     return job_urls
 
 
@@ -949,8 +1006,9 @@ def _fetch_ats_json(url: str, label: str, suppress_errors: bool = False) -> Any:
     """Fetches and bounds-checks JSON from a public ATS API endpoint."""
     session = _get_http_session()
     headers = {"User-Agent": "SkippyCareerBot/2.0 (Career Automation & Intelligence Engine)"}
+    req_timeout = (4, 8) if suppress_errors else (5, 12)
     try:
-        resp = session.get(url, headers=headers, timeout=15, stream=True)
+        resp = session.get(url, headers=headers, timeout=req_timeout, stream=True)
         if resp.status_code != 200:
             if callable(getattr(resp, "close", None)):
                 resp.close()
@@ -996,6 +1054,7 @@ def fetch_greenhouse_board(
         norm_url = normalize_job_url(job_url)
         is_eval = norm_url in eval_set
         is_seen = is_eval or norm_url in seen_set
+        status = "evaluated" if is_eval else ("seen" if is_seen else "new")
 
         title = item.get("title", "")
         loc_obj = item.get("location") or {}
@@ -1007,8 +1066,11 @@ def fetch_greenhouse_board(
         clean_text = ""
         sec_flags = []
         if html_content:
-            clean_text, guard_findings = run_posting_guard(html_content, mode="html")
-            sec_flags = list(guard_findings.get("security_flags") or [])
+            if status == "new":
+                clean_text, guard_findings = run_posting_guard(html_content, mode="html")
+                sec_flags = list(guard_findings.get("security_flags") or [])
+            else:
+                clean_text = _clean_inline_html(html_content)
 
         results.append({
             "id": f"gh_{item.get('id')}",
@@ -1022,8 +1084,10 @@ def fetch_greenhouse_board(
             "raw_text": clean_text,
             "security_flags": sec_flags,
             "source": f"Greenhouse ({clean_token})",
+            "status": status,
             "is_evaluated": is_eval,
             "is_seen": is_seen,
+            "is_new": (status == "new"),
         })
     return results
 
@@ -1060,6 +1124,7 @@ def fetch_ashby_board(
         norm_url = normalize_job_url(job_url)
         is_eval = norm_url in eval_set
         is_seen = is_eval or norm_url in seen_set
+        status = "evaluated" if is_eval else ("seen" if is_seen else "new")
 
         title = item.get("title", "")
         location = item.get("location", "") or ("Remote" if item.get("isRemote") else "Not Specified")
@@ -1067,12 +1132,15 @@ def fetch_ashby_board(
 
         clean_text = item.get("descriptionPlain") or ""
         sec_flags = []
-        if not clean_text and item.get("descriptionHtml"):
-            clean_text, guard_findings = run_posting_guard(html.unescape(item.get("descriptionHtml")), mode="html")
-            sec_flags = list(guard_findings.get("security_flags") or [])
-        elif clean_text:
-            clean_text, guard_findings = run_posting_guard(clean_text, mode="text")
-            sec_flags = list(guard_findings.get("security_flags") or [])
+        if status == "new":
+            if not clean_text and item.get("descriptionHtml"):
+                clean_text, guard_findings = run_posting_guard(html.unescape(item.get("descriptionHtml")), mode="html")
+                sec_flags = list(guard_findings.get("security_flags") or [])
+            elif clean_text:
+                clean_text, guard_findings = run_posting_guard(clean_text, mode="text")
+                sec_flags = list(guard_findings.get("security_flags") or [])
+        elif not clean_text and item.get("descriptionHtml"):
+            clean_text = _clean_inline_html(html.unescape(item.get("descriptionHtml")))
 
         results.append({
             "id": f"ashby_{item.get('id')}",
@@ -1086,8 +1154,10 @@ def fetch_ashby_board(
             "raw_text": clean_text,
             "security_flags": sec_flags,
             "source": f"Ashby ({clean_token})",
+            "status": status,
             "is_evaluated": is_eval,
             "is_seen": is_seen,
+            "is_new": (status == "new"),
         })
     return results
 
@@ -1123,6 +1193,7 @@ def fetch_lever_board(
         norm_url = normalize_job_url(job_url)
         is_eval = norm_url in eval_set
         is_seen = is_eval or norm_url in seen_set
+        status = "evaluated" if is_eval else ("seen" if is_seen else "new")
 
         title = item.get("text", "")
         cats = item.get("categories") or {}
@@ -1136,11 +1207,14 @@ def fetch_lever_board(
             if not raw_str:
                 return
             source_str = html.unescape(raw_str) if mode == "html" else raw_str
-            cleaned_part, guard_findings = run_posting_guard(source_str, mode=mode)
-            for fl in guard_findings.get("security_flags") or []:
-                if fl and fl not in sec_flags:
-                    sec_flags.append(fl)
-            part_text = (cleaned_part or "").strip()
+            if status == "new":
+                cleaned_part, guard_findings = run_posting_guard(source_str, mode=mode)
+                for fl in guard_findings.get("security_flags") or []:
+                    if fl and fl not in sec_flags:
+                        sec_flags.append(fl)
+                part_text = (cleaned_part or "").strip()
+            else:
+                part_text = _clean_inline_html(source_str) if mode == "html" else source_str
             if not part_text:
                 return
             desc_sections.append(f"{heading}\n{part_text}" if heading else part_text)
@@ -1187,8 +1261,10 @@ def fetch_lever_board(
             "raw_text": clean_text,
             "security_flags": sec_flags,
             "source": f"Lever ({clean_token})",
+            "status": status,
             "is_evaluated": is_eval,
             "is_seen": is_seen,
+            "is_new": (status == "new"),
         })
     return results
 

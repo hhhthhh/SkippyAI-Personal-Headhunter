@@ -38,11 +38,70 @@ with _sb_slot:
     max_jobs = st.slider("Max Jobs to Review", min_value=1, max_value=50, value=5, step=1)
 
 # Restore persisted scraper results if session state was cleared by page refresh
-if "native_search_results" not in st.session_state or not st.session_state["native_search_results"]:
-    cached_scraper_results = db.load_scraper_results()
-    if cached_scraper_results:
-        st.session_state["native_search_results"] = cached_scraper_results
-        st.session_state["native_search_source_label"] = cached_scraper_results[0].get("source_board") or cached_scraper_results[0].get("source") or "Job Board Search"
+if not st.session_state.get("scraper_results_cleared"):
+    if "native_search_results" not in st.session_state or not st.session_state["native_search_results"]:
+        cached_scraper_results = db.load_scraper_results()
+        if cached_scraper_results:
+            st.session_state["native_search_results"] = cached_scraper_results
+            st.session_state["native_search_source_label"] = cached_scraper_results[0].get("source_board") or cached_scraper_results[0].get("source") or "Job Board Search"
+
+
+def _queue_item_keys(items: list[dict]) -> tuple[set[str], set[str]]:
+    """Returns (linkedin_or_item_ids, normalized_urls) currently in the scraper queue."""
+    q_ids: set[str] = set()
+    q_urls: set[str] = set()
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        raw_u = it.get("url") or it.get("original_url") or ""
+        lid = db.extract_linkedin_job_id(it.get("id") or raw_u)
+        if lid:
+            q_ids.add(str(lid))
+        elif it.get("id"):
+            q_ids.add(str(it["id"]))
+        nu = db.normalize_job_url(raw_u)
+        if nu:
+            q_urls.add(nu)
+    return q_ids, q_urls
+
+
+def _format_search_toast(results: list[dict], prev_q_ids: set[str], prev_q_urls: set[str]) -> str:
+    """Formats an accurate toast message matching the Discovered Postings table's New count."""
+    new_total = 0
+    newly_added = 0
+    skipped_eval_seen = 0
+    for item in results or []:
+        status = item.get("status")
+        if status not in ("new", "seen", "evaluated"):
+            if item.get("is_evaluated"):
+                status = "evaluated"
+            elif item.get("is_seen"):
+                status = "seen"
+            else:
+                status = "new"
+        if status == "new":
+            new_total += 1
+            raw_u = item.get("url") or item.get("original_url") or ""
+            lid = db.extract_linkedin_job_id(item.get("id") or raw_u)
+            item_id = str(lid or item.get("id") or "")
+            nu = db.normalize_job_url(raw_u)
+            if not ((item_id and item_id in prev_q_ids) or (nu and nu in prev_q_urls)):
+                newly_added += 1
+        else:
+            skipped_eval_seen += 1
+
+    already_queued = new_total - newly_added
+    if newly_added > 0:
+        details = []
+        if already_queued > 0:
+            details.append(f"{already_queued} already queued")
+        if skipped_eval_seen > 0:
+            details.append(f"{skipped_eval_seen} already evaluated/seen")
+        suffix = f" ({', '.join(details)})" if details else ""
+        return f"Found {newly_added} new job{'s' if newly_added != 1 else ''}{suffix}! Review below."
+    if already_queued > 0:
+        return f"No newly added jobs ({already_queued} already in queue, {skipped_eval_seen} evaluated/seen)."
+    return f"Scanned {len(results)} posting{'s' if len(results) != 1 else ''} — all already evaluated or seen."
 
 
 # Quick-Start Guide for first-time or new users
@@ -190,7 +249,7 @@ if selected_mode == MODE_SEARCH:
         else:
             with st.spinner("Searching LinkedIn public job board..."):
                 try:
-                    eval_urls, eval_li_ids = db.load_evaluated_job_identifiers()
+                    prev_q_ids, prev_q_urls = _queue_item_keys(st.session_state.get("native_search_results", []))
                     seen_urls, seen_li_ids = db.load_seen_job_identifiers()
                     remote_param = "" if li_work_mode == "Any" else li_work_mode.lower()
                     results = search_linkedin_guest(
@@ -211,7 +270,7 @@ if selected_mode == MODE_SEARCH:
                     if not results:
                         st.info("No matching LinkedIn postings found. Try broadening your keywords, location, or date filter.")
                     else:
-                        st.toast(f"Found {len(results)} jobs! Review them below.", icon="📋")
+                        st.toast(_format_search_toast(results, prev_q_ids, prev_q_urls), icon="📋")
                         st.rerun()
                 except Exception as e:
                     st.error(f"LinkedIn search failed: {e}")
@@ -293,7 +352,7 @@ if selected_mode == MODE_SEARCH:
                 else:
                     with st.spinner(f"Loading public openings for '{board_input.strip()}'..."):
                         try:
-                            eval_urls, eval_li_ids = db.load_evaluated_job_identifiers()
+                            prev_q_ids, prev_q_urls = _queue_item_keys(st.session_state.get("native_search_results", []))
                             seen_urls, seen_li_ids = db.load_seen_job_identifiers()
                             results = fetch_ats_board_jobs(
                                 platform=ats_platform.lower(),
@@ -312,7 +371,7 @@ if selected_mode == MODE_SEARCH:
                                 st.session_state.pop("scraper_results_cleared", None)
                                 if not saved_ok:
                                     st.warning("⚠️ Board loaded, but saving results to the database failed. Results are shown in memory for this session.")
-                                st.toast(f"Found {len(results)} jobs! Review them below.", icon="📋")
+                                st.toast(_format_search_toast(results, prev_q_ids, prev_q_urls), icon="📋")
                                 st.rerun()
                         except Exception as e:
                             st.error(f"Failed to load career board: {e}")
@@ -363,7 +422,7 @@ if selected_mode == MODE_SEARCH:
                 st.session_state["expand_advanced_portals"] = True
                 with st.spinner("Searching FreeHire jobs (with full descriptions)..."):
                     try:
-                        eval_urls, eval_li_ids = db.load_evaluated_job_identifiers()
+                        prev_q_ids, prev_q_urls = _queue_item_keys(st.session_state.get("native_search_results", []))
                         seen_urls, seen_li_ids = db.load_seen_job_identifiers()
                         results = search_freehire_jobs(
                             query=fh_query.strip(),
@@ -384,24 +443,15 @@ if selected_mode == MODE_SEARCH:
                         if not results:
                             st.info("No matching FreeHire postings found. Try broadening your filters or keywords.")
                         else:
-                            st.toast(f"Found {len(results)} jobs! Review them below.", icon="📋")
+                            st.toast(_format_search_toast(results, prev_q_ids, prev_q_urls), icon="📋")
                             st.rerun()
                     except Exception as e:
                         st.error(f"FreeHire search failed: {e}")
-
-    # Navigation & quick links
-    if not st.session_state.get("scraper_results_cleared"):
-        if "native_search_results" not in st.session_state or not st.session_state["native_search_results"]:
-            cached = db.load_scraper_results()
-            if cached:
-                st.session_state["native_search_results"] = cached
-                st.session_state["native_search_source_label"] = cached[0].get("source_board") or cached[0].get("source") or "Job Board Search"
 
     discovered_jobs = st.session_state.get("native_search_results", [])
     st.space("small")
     if discovered_jobs:
         with st.container(border=True):
-            eval_urls, eval_li_ids = db.load_evaluated_job_identifiers()
             seen_urls, seen_li_ids = db.load_seen_job_identifiers()
             total_eval_vault = len(eval_urls)
 
@@ -418,10 +468,10 @@ if selected_mode == MODE_SEARCH:
                 norm_url = db.normalize_job_url(raw_url)
                 if (lid and lid in eval_li_ids) or (norm_url and norm_url in eval_urls):
                     j["status"] = "evaluated"
-                elif j.get("status") == "evaluated":
-                    j["status"] = "seen" if ((lid and lid in seen_li_ids) or (norm_url and norm_url in seen_urls)) else "new"
-                elif j.get("status") not in ("new", "seen"):
-                    j["status"] = "seen" if ((lid and lid in seen_li_ids) or (norm_url and norm_url in seen_urls)) else "new"
+                elif (lid and lid in seen_li_ids) or (norm_url and norm_url in seen_urls) or j.get("status") == "seen":
+                    j["status"] = "seen"
+                else:
+                    j["status"] = "new"
 
             new_jobs = [j for j in discovered_jobs if j.get("status") == "new"]
             seen_jobs = [j for j in discovered_jobs if j.get("status") == "seen"]

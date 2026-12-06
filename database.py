@@ -1316,6 +1316,23 @@ def save_job_result(match_data):
                 match_data.get("Matched Resumes", ""),
                 match_data.get("Source", "Manual")
             ))
+            # Keep any matching scraper_results queue row in sync with evaluated status
+            raw_url = str(match_data.get("URL") or "").strip()
+            lid = extract_linkedin_job_id(resolved_url or raw_url)
+            url_variants = {u for u in (resolved_url, raw_url, resolved_url.rstrip("/"), raw_url.rstrip("/")) if u}
+            conds = []
+            upd_params = []
+            if lid:
+                conds.append('"id" = ?')
+                upd_params.append(str(lid))
+            for uv in sorted(url_variants):
+                conds.append('"url" = ?')
+                upd_params.append(uv)
+            if conds:
+                conn.execute(
+                    f'UPDATE scraper_results SET "status" = \'evaluated\' WHERE {" OR ".join(conds)}',
+                    tuple(upd_params),
+                )
         clear_repost_cache()
     finally:
         conn.close()
