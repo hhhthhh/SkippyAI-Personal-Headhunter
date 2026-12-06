@@ -10,20 +10,9 @@ services:
       - "127.0.0.1:8000:8000"
     environment:
       - SKIPPY_WEBHOOK_HOST=0.0.0.0
-      # Single-file bind mount: avoid WAL side files that would not be persisted
-      - SKIPPY_SQLITE_JOURNAL=DELETE
-      - LITELLM_DISABLE_REDACT_SECRETS=true
+      - SKIPPY_DATA_DIR=/app/data
       - LITELLM_LOCAL_MODEL_COST_MAP=True
     volumes:
-      # Persist user data, database, API keys, and custom prompts
-      - ./skippy.db:/app/skippy.db
-      - ./.env:/app/.env
-      - ./resume.md:/app/resume.md
-      - ./resumes.json:/app/resumes.json
-      - ./custom_prompt.txt:/app/custom_prompt.txt
-      - ./custom_user_prompt.txt:/app/custom_user_prompt.txt
-      - ./profile_alignment.json:/app/profile_alignment.json
-      - ./prompt_presets.json:/app/prompt_presets.json
-      - ./inbox.json:/app/inbox.json
-      - ./app_settings.json:/app/app_settings.json
+      # Mount a directory so atomic renames and SQLite WAL journals work natively
+      - ./data:/app/data
     restart: unless-stopped

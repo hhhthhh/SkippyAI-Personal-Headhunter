@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from database import (
     atomic_write_json,
     extract_linkedin_job_id,
+    get_data_path,
     load_evaluated_job_identifiers,
     normalize_job_url,
     secure_file_permissions,
@@ -35,8 +36,8 @@ app.add_middleware(
     allow_headers=["Content-Type", "X-Skippy-Token"],
 )
 
-INBOX_FILE = "inbox.json"
-ENV_FILE = ".env"
+INBOX_FILE = get_data_path("inbox.json")
+ENV_FILE = get_data_path(".env")
 MAX_INBOX_SIZE = 100
 _inbox_lock = threading.Lock()
 _server_lock = threading.Lock()

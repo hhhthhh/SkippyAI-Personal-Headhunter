@@ -9,6 +9,7 @@ from auth import enforce_authentication, render_sidebar_auth_controls, logout_us
 
 from database import (
     DOC_COLUMNS,
+    get_data_path,
     secure_file_permissions,
     atomic_write_text,
     atomic_write_json,
@@ -27,12 +28,13 @@ from database import (
 import career_compass
 from evaluator import test_ai_connection, resolve_model_id, clear_model_caches
 
-ENV_FILE = ".env"
-RESUMES_FILE = "resumes.json"
-PROMPT_PRESETS_FILE = "prompt_presets.json"
+ENV_FILE = get_data_path(".env")
+RESUMES_FILE = get_data_path("resumes.json")
+RESUME_MD_FILE = get_data_path("resume.md")
+PROMPT_PRESETS_FILE = get_data_path("prompt_presets.json")
 PROMPT_PRESETS_TEMPLATE_FILE = "prompt_presets.template.json"
-CUSTOM_PROMPT_FILE = "custom_prompt.txt"
-CUSTOM_USER_PROMPT_FILE = "custom_user_prompt.txt"
+CUSTOM_PROMPT_FILE = get_data_path("custom_prompt.txt")
+CUSTOM_USER_PROMPT_FILE = get_data_path("custom_user_prompt.txt")
 CUSTOM_USER_PROMPT_SETTING = "custom_user_prompt"
 CUSTOM_PROMPT_TEMPLATE_FILE = "custom_prompt.template.txt"
 PROMPT_MODE_SETTING = "prompt_mode"
@@ -126,10 +128,10 @@ def load_resumes() -> dict[str, str]:
         except Exception:
             resumes = {}
 
-    if not resumes and os.path.exists("resume.md"):
-        secure_file_permissions("resume.md")
+    if not resumes and os.path.exists(RESUME_MD_FILE):
+        secure_file_permissions(RESUME_MD_FILE)
         try:
-            with open("resume.md", "r", encoding="utf-8") as f:
+            with open(RESUME_MD_FILE, "r", encoding="utf-8") as f:
                 default_md = f.read().strip()
                 if default_md:
                     resumes["Master Resume"] = default_md
@@ -156,7 +158,7 @@ def save_resumes(resumes_dict: dict[str, str]):
     if clean_dict:
         first_val = next(iter(clean_dict.values()))
         try:
-            atomic_write_text("resume.md", first_val)
+            atomic_write_text(RESUME_MD_FILE, first_val)
         except OSError:
             pass
 
@@ -487,65 +489,49 @@ def set_active_prompt_mode(mode: str) -> None:
 
 
 def render_prompt_mode_toggle(in_sidebar: bool = True, key_suffix: str = ""):
-    """Renders the prompt priority/source toggle and active status indicator."""
+    """Renders the sidebar prompt priority/source toggle and active status indicator."""
     details = get_active_prompt_details()
     current_mode = details["mode"]
-    
     container = st.sidebar if in_sidebar else st
-    
+
     with container:
-        if in_sidebar:
-            st.markdown("---")
-            st.subheader("🎯 AI Instructions")
-            
-            if details["is_compass"]:
-                safe_title = html.escape(str(details["title"]))
-                st.markdown(
-                    f":green-background[**Active: 🧭 Career Profile**]  \n"
-                    f"<small style='opacity:0.85;'>Profile: <b>{safe_title}</b></small>",
-                    unsafe_allow_html=True
-                )
-            else:
-                st.markdown(
-                    ":blue-background[**Active: ⚙️ Custom Instructions**]  \n"
-                    "<small style='opacity:0.85;'>Instructions: <b>Custom Guidelines</b></small>",
-                    unsafe_allow_html=True
-                )
-            
-            mode_options = ["🧭 Career Profile", "⚙️ Custom Instructions"]
-            current_idx = 0 if current_mode == PROMPT_MODE_COMPASS else 1
-            ver = st.session_state.get("prompt_mode_version", 0)
-            radio_key = f"prompt_mode_toggle_sb_v{ver}_{key_suffix}".strip("_")
+        st.markdown("---")
+        st.subheader("🎯 AI Instructions")
 
-            def _on_prompt_mode_change():
-                chosen_label = st.session_state.get(radio_key)
-                new_mode = PROMPT_MODE_COMPASS if chosen_label == "🧭 Career Profile" else PROMPT_MODE_CUSTOM
-                set_active_prompt_mode(new_mode)
-                new_details = get_active_prompt_details()
-                st.toast(f"🎯 AI instructions switched to: {new_details['title']}", icon="✅")
-
-            st.radio(
-                "Evaluation Prompt Strategy:",
-                mode_options,
-                index=current_idx,
-                key=radio_key,
-                on_change=_on_prompt_mode_change,
-                label_visibility="collapsed",
+        if details["is_compass"]:
+            safe_title = html.escape(str(details["title"]))
+            st.markdown(
+                f":green-background[**Active: 🧭 Career Profile**]  \n"
+                f"<small style='opacity:0.85;'>Profile: <b>{safe_title}</b></small>",
+                unsafe_allow_html=True
             )
         else:
-            st.caption("🎯 **Active AI Instructions**")
-            if details["is_compass"]:
-                st.info(
-                    f"🧭 **Active Instructions:** Career Profile (**{details['title']}**). "
-                    "Evaluations are tuned to your field.",
-                    icon="🟢"
-                )
-            else:
-                st.info(
-                    "⚙️ **Active Instructions:** Custom Instructions. "
-                    "Evaluations use your personalized guidelines.",
-                    icon="🟢"
-                )
+            st.markdown(
+                ":blue-background[**Active: ⚙️ Custom Instructions**]  \n"
+                "<small style='opacity:0.85;'>Instructions: <b>Custom Guidelines</b></small>",
+                unsafe_allow_html=True
+            )
+
+        mode_options = ["🧭 Career Profile", "⚙️ Custom Instructions"]
+        current_idx = 0 if current_mode == PROMPT_MODE_COMPASS else 1
+        ver = st.session_state.get("prompt_mode_version", 0)
+        radio_key = f"prompt_mode_toggle_sb_v{ver}_{key_suffix}".strip("_")
+
+        def _on_prompt_mode_change():
+            chosen_label = st.session_state.get(radio_key)
+            new_mode = PROMPT_MODE_COMPASS if chosen_label == "🧭 Career Profile" else PROMPT_MODE_CUSTOM
+            set_active_prompt_mode(new_mode)
+            new_details = get_active_prompt_details()
+            st.toast(f"🎯 AI instructions switched to: {new_details['title']}", icon="✅")
+
+        st.radio(
+            "Evaluation Prompt Strategy:",
+            mode_options,
+            index=current_idx,
+            key=radio_key,
+            on_change=_on_prompt_mode_change,
+            label_visibility="collapsed",
+        )
 
 
 def render_active_prompt_indicator(compact: bool = True):
@@ -863,6 +849,53 @@ def navigate_to_page(page_path: str) -> None:
 
 
 @st.fragment(run_every="2s")
+def render_auto_scroll_script(target_id: str, nonce: int, fallback_top: bool = False) -> None:
+    """Emits a 1px iframe helper that smoothly scrolls the parent Streamlit view to `target_id`."""
+    js_target = json.dumps(str(target_id))
+    fallback_js = (
+        """const main = doc.querySelector('.stMain') || doc.querySelector('[data-testid="stMain"]') || (window.parent || window);
+                            if (main && typeof main.scrollTo === 'function') {
+                                main.scrollTo({ top: 0, behavior: 'smooth' });
+                            }
+                            """
+        if fallback_top
+        else ""
+    )
+    st.iframe(
+        f"""<!DOCTYPE html>
+        <html>
+        <head>
+        <style>html, body {{ margin: 0; padding: 0; border: none; overflow: hidden; background: transparent; }}</style>
+        </head>
+        <body>
+        <script>
+        (function() {{
+            let attempts = 0;
+            const maxAttempts = 60;
+            const interval = setInterval(function() {{
+                attempts++;
+                try {{
+                    const doc = window.parent ? window.parent.document : document;
+                    const target = doc.getElementById({js_target});
+                    if (target) {{
+                        clearInterval(interval);
+                        target.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+                    }} else {{
+                        {fallback_js}if (attempts >= maxAttempts) clearInterval(interval);
+                    }}
+                }} catch (e) {{
+                    if (attempts >= maxAttempts) clearInterval(interval);
+                }}
+            }}, 30);
+        }})();
+        </script>
+        <!-- nonce: {int(nonce)} -->
+        </body>
+        </html>""",
+        height=1,
+    )
+
+
 def _render_running_top_pipeline_banner():
     """Polls active background evaluation progress every 2 seconds."""
     if check_and_handle_pipeline_completion():
@@ -1016,43 +1049,7 @@ def _render_running_top_pipeline_banner():
 
     if current_scroll_nonce > 0 and current_scroll_nonce != last_scrolled_nonce:
         st.session_state["_last_pipeline_scroll_nonce"] = current_scroll_nonce
-        st.iframe(
-            f"""<!DOCTYPE html>
-            <html>
-            <head>
-            <style>html, body {{ margin: 0; padding: 0; border: none; overflow: hidden; background: transparent; }}</style>
-            </head>
-            <body>
-            <script>
-            (function() {{
-                let attempts = 0;
-                const maxAttempts = 60;
-                const interval = setInterval(function() {{
-                    attempts++;
-                    try {{
-                        const doc = window.parent ? window.parent.document : document;
-                        const target = doc.getElementById('global_pipeline_top_banner');
-                        if (target) {{
-                            clearInterval(interval);
-                            target.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
-                        }} else {{
-                            const main = doc.querySelector('.stMain') || doc.querySelector('[data-testid=\"stMain\"]') || (window.parent || window);
-                            if (main && typeof main.scrollTo === 'function') {{
-                                main.scrollTo({{ top: 0, behavior: 'smooth' }});
-                            }}
-                            if (attempts >= maxAttempts) clearInterval(interval);
-                        }}
-                    }} catch (e) {{
-                        if (attempts >= maxAttempts) clearInterval(interval);
-                    }}
-                }}, 30);
-            }})();
-            </script>
-            <!-- nonce: {current_scroll_nonce} -->
-            </body>
-            </html>""",
-            height=1,
-        )
+        render_auto_scroll_script("global_pipeline_top_banner", current_scroll_nonce, fallback_top=True)
 
 
 def render_global_top_pipeline_banner():
@@ -1366,12 +1363,19 @@ def _refresh_session_state_after_restore(restored_summary: dict) -> None:
         "active_job_url",
         "jump_to_card",
         "upskill_roadmap_md",
+        "_vault_editor_draft",
+        "_vault_editor_draft_name",
+        "vault_resume_editor_text",
+        "vault_resume_selector",
     }
     stale_prefixes = tuple(f"{col}_" for col in DOC_COLUMNS) + (
         "resume_multiselect_",
         "audit_",
         "pdf_bytes_",
         "modal_txt_",
+        "Reviewer_Audit_",
+        "sankey_status_",
+        "_sankey_db_status_",
     )
     for key in list(st.session_state.keys()):
         if key == "authenticated" or key.startswith("auth_"):
@@ -1555,8 +1559,9 @@ def setup_sidebar():
 
     has_key = bool(st.session_state.get("user_api_key")) or ("Local" in st.session_state.get("model_choice", ""))
     has_resume = bool(st.session_state.get("resume_text", "").strip())
-    
-    if not (has_key and has_resume):
+
+    # Only hide sidebar during incomplete initial onboarding; never lock out completed users switching providers.
+    if not is_onboarding_completed() and not (has_key and has_resume):
         return
 
     st.markdown(
@@ -1638,7 +1643,8 @@ def setup_sidebar():
 
     sb_test_clicked = False
     sb_test_status = None
-    if "Local" in st.session_state["model_choice"]:
+    is_local_sb = "Local" in st.session_state["model_choice"]
+    if is_local_sb:
         if "sb_local_base_url" not in st.session_state:
             st.session_state["sb_local_base_url"] = st.session_state.get("local_base_url", "http://localhost:11434/v1")
         if "sb_local_model_name" not in st.session_state:
@@ -1680,11 +1686,11 @@ def setup_sidebar():
         if updated_key and updated_key != current_key:
             save_local_config(updated_key)
             st.session_state["user_api_key"] = updated_key
-            clear_model_caches()
+            clear_model_caches(clear_persisted=True)
             st.toast("Key Accepted! ✅", icon="🔑")
 
-        sb_test_clicked = st.sidebar.button("🧪 Test Connection", key="btn_sb_test_key", width="stretch")
-        sb_test_status = st.sidebar.empty()
+    sb_test_clicked = st.sidebar.button("🧪 Test Connection", key="btn_sb_test_key", width="stretch")
+    sb_test_status = st.sidebar.empty()
 
     render_prompt_mode_toggle(in_sidebar=True)
     st.session_state["_sidebar_page_slot"] = st.sidebar.container()
@@ -1700,17 +1706,24 @@ def setup_sidebar():
         open_backup_restore_dialog()
 
     if sb_test_clicked and sb_test_status is not None:
-        val = (st.session_state.get("temp_api_key_input") or "").strip().strip("'\"")
-        if val:
-            save_local_config(val)
-            st.session_state["user_api_key"] = val
         sb_test_status.info("⏳ Testing connection...")
-        ok, msg = test_ai_connection(st.session_state["model_choice"], val)
+        if is_local_sb:
+            ok, msg = test_ai_connection(
+                st.session_state["model_choice"],
+                "",
+                local_base_url=st.session_state.get("local_base_url", "http://localhost:11434/v1"),
+                local_model_name=st.session_state.get("local_model_name", "llama3"),
+            )
+            connected_label = st.session_state.get("local_model_name", "llama3")
+        else:
+            val = (st.session_state.get("temp_api_key_input") or "").strip().strip("'\"")
+            if val:
+                save_local_config(val)
+                st.session_state["user_api_key"] = val
+            ok, msg = test_ai_connection(st.session_state["model_choice"], val)
+            connected_label = resolve_model_id(st.session_state["model_choice"]).split("/", 1)[-1]
         if ok:
-            if "Local" in st.session_state["model_choice"]:
-                connected_label = st.session_state.get("local_model_name", "llama3")
-            else:
-                connected_label = resolve_model_id(st.session_state["model_choice"]).split("/", 1)[-1]
+            if not is_local_sb:
                 sb_active_model_slot.caption(f"Active model: `{connected_label}`")
             sb_test_status.success(f"Connected! ✅ (`{connected_label}`)")
         else:
@@ -1856,12 +1869,10 @@ def _render_onboarding_step_provider() -> None:
             st.session_state["local_model_name"] = local_model
             st.session_state["sb_local_base_url"] = local_base
             st.session_state["sb_local_model_name"] = local_model
-            st.session_state["show_key_success"] = True
             st.rerun()
         elif clean_input_key:
             save_local_config(clean_input_key)
             st.session_state["user_api_key"] = clean_input_key
-            st.session_state["show_key_success"] = True
             st.rerun()
         else:
             status_slot.warning("Please enter a valid API key to continue.")

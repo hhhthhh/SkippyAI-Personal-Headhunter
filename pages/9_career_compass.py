@@ -479,62 +479,61 @@ if profile:
 
         if st.button("💾 Save Adjusted Weights & Recalibrate Skippy", type="primary", width="stretch"):
             total_sum = sum(slider_vals.values())
-            if total_sum > 0:
-                normalized = {k: round((v / total_sum) * 100.0, 1) for k, v in slider_vals.items()}
+            if total_sum <= 0:
+                st.warning("Set at least one domain weight above 0% before saving.")
             else:
-                normalized = {k: 0.0 for k in slider_vals}
+                normalized = {k: round((v / total_sum) * 100.0, 1) for k, v in slider_vals.items()}
+                sorted_adj = sorted(normalized.items(), key=lambda x: x[1], reverse=True)
+                p_dom = sorted_adj[0][0]
+                s_dom = sorted_adj[1][0] if len(sorted_adj) > 1 and sorted_adj[1][1] >= 15.0 else None
 
-            sorted_adj = sorted(normalized.items(), key=lambda x: x[1], reverse=True)
-            p_dom = sorted_adj[0][0]
-            s_dom = sorted_adj[1][0] if len(sorted_adj) > 1 and sorted_adj[1][1] >= 15.0 else None
+                arch_def = career_compass.INDUSTRY_DEFINITIONS.get((p_dom, s_dom))
+                if not arch_def:
+                    arch_def = career_compass.INDUSTRY_DEFINITIONS.get((p_dom, None))
+                if not arch_def:
+                    arch_def = {
+                        "title": f"{career_compass.DOMAIN_VECTORS[p_dom]['short_title']} Operations Specialist",
+                        "desc": f"Specialist aligned with {career_compass.DOMAIN_VECTORS[p_dom]['title']} standards."
+                    }
 
-            arch_def = career_compass.INDUSTRY_DEFINITIONS.get((p_dom, s_dom))
-            if not arch_def:
-                arch_def = career_compass.INDUSTRY_DEFINITIONS.get((p_dom, None))
-            if not arch_def:
-                arch_def = {
-                    "title": f"{career_compass.DOMAIN_VECTORS[p_dom]['short_title']} Operations Specialist",
-                    "desc": f"Specialist aligned with {career_compass.DOMAIN_VECTORS[p_dom]['title']} standards."
+                p_data = career_compass.DOMAIN_VECTORS[p_dom]
+                s_data = career_compass.DOMAIN_VECTORS.get(s_dom, {}) if s_dom else {}
+
+                existing_custom = list(profile.get("custom_skills", []))
+                existing_excluded = list(profile.get("excluded_skills", []))
+                excluded_lower = {s.lower() for s in existing_excluded}
+                merged_kw = [
+                    k for k in list(p_data.get("core_keywords", []))[:18]
+                    if k.lower() not in excluded_lower
+                ]
+                for cs in existing_custom:
+                    if cs.lower() not in excluded_lower and cs not in merged_kw:
+                        merged_kw.append(cs)
+
+                new_profile = {
+                    "primary_domain": p_dom,
+                    "secondary_domain": s_dom,
+                    "primary_title": p_data.get("title", ""),
+                    "secondary_title": s_data.get("title", "") if s_data else "",
+                    "industry_title": arch_def["title"],
+                    "archetype_title": arch_def["title"],
+                    "industry_description": arch_def["desc"],
+                    "archetype_description": arch_def["desc"],
+                    "scores": normalized,
+                    "keywords": merged_kw,
+                    "custom_skills": [cs for cs in existing_custom if cs.lower() not in excluded_lower],
+                    "excluded_skills": existing_excluded,
+                    "search_queries": list(p_data.get("recommended_roles", []))[:8],
+                    "compliance_gates": list(p_data.get("compliance_gates", []))[:4],
+                    "ai_synthesized": False,
                 }
-
-            p_data = career_compass.DOMAIN_VECTORS[p_dom]
-            s_data = career_compass.DOMAIN_VECTORS.get(s_dom, {}) if s_dom else {}
-
-            existing_custom = list(profile.get("custom_skills", []))
-            existing_excluded = list(profile.get("excluded_skills", []))
-            excluded_lower = {s.lower() for s in existing_excluded}
-            merged_kw = [
-                k for k in list(p_data.get("core_keywords", []))[:18]
-                if k.lower() not in excluded_lower
-            ]
-            for cs in existing_custom:
-                if cs.lower() not in excluded_lower and cs not in merged_kw:
-                    merged_kw.append(cs)
-
-            new_profile = {
-                "primary_domain": p_dom,
-                "secondary_domain": s_dom,
-                "primary_title": p_data.get("title", ""),
-                "secondary_title": s_data.get("title", "") if s_data else "",
-                "industry_title": arch_def["title"],
-                "archetype_title": arch_def["title"],
-                "industry_description": arch_def["desc"],
-                "archetype_description": arch_def["desc"],
-                "scores": normalized,
-                "keywords": merged_kw,
-                "custom_skills": [cs for cs in existing_custom if cs.lower() not in excluded_lower],
-                "excluded_skills": existing_excluded,
-                "search_queries": list(p_data.get("recommended_roles", []))[:8],
-                "compliance_gates": list(p_data.get("compliance_gates", []))[:4],
-                "ai_synthesized": False,
-            }
-            new_prompt = career_compass.generate_adapted_custom_prompt(new_profile)
-            new_profile["adapted_prompt"] = new_prompt
-            db.save_user_profile(new_profile)
-            st.session_state["user_profile"] = new_profile
-            set_active_prompt_mode(PROMPT_MODE_COMPASS)
-            st.toast("Recalibrated alignment profile!", icon="✅")
-            st.rerun()
+                new_prompt = career_compass.generate_adapted_custom_prompt(new_profile)
+                new_profile["adapted_prompt"] = new_prompt
+                db.save_user_profile(new_profile)
+                st.session_state["user_profile"] = new_profile
+                set_active_prompt_mode(PROMPT_MODE_COMPASS)
+                st.toast("Recalibrated alignment profile!", icon="✅")
+                st.rerun()
 
     # -----------------------------------------------------------------------
     # Retake Universal Compass Quiz

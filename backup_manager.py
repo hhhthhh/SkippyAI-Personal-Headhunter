@@ -21,7 +21,7 @@ MAX_BACKUP_ZIP_BYTES = 50 * 1024 * 1024
 MAX_BACKUP_UNCOMPRESSED_BYTES = 150 * 1024 * 1024
 
 ALLOWED_SECRET_KEYS = ("USER_API_KEY", "SKIPPY_WEBHOOK_TOKEN")
-EXCLUDED_SECRET_KEYS = ("SKIPPY_AUTH_USERNAME", "SKIPPY_AUTH_PASSWORD_HASH")
+EXCLUDED_SECRET_KEYS = ("SKIPPY_AUTH_USERNAME", "SKIPPY_AUTH_PASSWORD", "SKIPPY_AUTH_PASSWORD_HASH")
 
 _SCORE_COLUMNS = frozenset({
     "Score",
@@ -32,9 +32,10 @@ _SCORE_COLUMNS = frozenset({
 })
 _DEFAULT_EMPTY_STATUSES = frozenset({"", "not applied"})
 
-CUSTOM_USER_PROMPT_FILE = "custom_user_prompt.txt"
-RESUME_MD_FILE = "resume.md"
-ENV_FILE = ".env"
+CUSTOM_PROMPT_FILE = database.get_data_path("custom_prompt.txt")
+CUSTOM_USER_PROMPT_FILE = database.get_data_path("custom_user_prompt.txt")
+RESUME_MD_FILE = database.get_data_path("resume.md")
+ENV_FILE = database.get_data_path(".env")
 
 
 def _read_legacy_resumes_disk() -> dict[str, str]:
@@ -111,8 +112,7 @@ def _get_table_columns(conn: sqlite3.Connection, table_name: str) -> list[str]:
     return [str(row[1]) for row in cur.fetchall() if row[1]]
 
 
-def _has_any_saved_doc(job: dict) -> bool:
-    return any(str(job.get(col) or "").strip() for col in DOC_COLUMNS)
+_has_any_saved_doc = database.job_has_saved_documents
 
 
 def _is_safe_zip_member(name: str) -> bool:
@@ -544,6 +544,12 @@ def _sync_flat_file_mirrors(clear_empty: bool = False) -> None:
         except OSError:
             pass
 
+    if clear_empty and not custom_prompt and not profile:
+        try:
+            database.atomic_write_text(CUSTOM_PROMPT_FILE, "")
+        except OSError:
+            pass
+
     if all_settings or clear_empty:
         try:
             database.atomic_write_json(database.SETTINGS_JSON_FILE, all_settings or {})
@@ -603,9 +609,17 @@ def _restore_post_commit_artifacts(
     if restore_secrets and isinstance(data_payload.get("secrets"), dict):
         raw_secrets = data_payload["secrets"]
         for key in ALLOWED_SECRET_KEYS:
-            val = str(raw_secrets.get(key) or "").strip().strip("'\"")
+            val = str(raw_secrets.get(key) or "").replace("\x00", "").strip().strip("'\"")
             if not val:
                 continue
+            if "\n" in val or "\r" in val:
+                if key == "USER_API_KEY":
+                    tokens = [t.strip().strip("'\"") for t in re.split(r"[\r\n]+", val) if t.strip().strip("'\"")]
+                    val = ",".join(tokens)
+                    if not val:
+                        continue
+                else:
+                    continue
             current_val = (os.environ.get(key) or "").strip().strip("'\"")
             if mode == "merge" and current_val:
                 continue

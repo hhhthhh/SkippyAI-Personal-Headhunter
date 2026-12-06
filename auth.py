@@ -10,7 +10,7 @@ import streamlit as st
 
 import database as db
 
-ENV_FILE = ".env"
+ENV_FILE = db.get_data_path(".env")
 SESSION_COOKIE_NAME = "skippy_session"
 PBKDF2_ALGORITHM = "sha256"
 PBKDF2_ITERATIONS = 600_000

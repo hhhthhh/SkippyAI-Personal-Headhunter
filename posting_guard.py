@@ -316,6 +316,17 @@ def format_security_flags(findings: Dict[str, Any]) -> List[str]:
     return flags
 
 
+def _neutralize_instruction_lines(visible: str) -> str:
+    """Strips visible lines matching prompt-injection patterns while folding remaining whitespace."""
+    if not visible:
+        return ""
+    kept = [
+        line for line in visible.splitlines()
+        if not any(p.search(line.strip()) for p in INSTRUCTION_PATTERNS)
+    ]
+    return _fold("\n".join(kept))
+
+
 def guard(raw: str, mode: str = "auto") -> Tuple[str, Dict[str, Any]]:
     """Run the full integrity gate on HTML or plain text.
 
@@ -351,7 +362,10 @@ def guard(raw: str, mode: str = "auto") -> Tuple[str, Dict[str, Any]]:
 
     text, tf = clean_text(text)
     hidden_text, _ = clean_text(hidden_text)
-    findings = {"hidden_blocks": hidden_blocks, **tf, **scan(text, hidden_text)}
+    scan_res = scan(text, hidden_text)
+    if scan_res["instruction_like"]:
+        text = _neutralize_instruction_lines(text)
+    findings = {"hidden_blocks": hidden_blocks, **tf, **scan_res}
     findings["verdict"] = verdict(findings)
     findings["security_flags"] = format_security_flags(findings)
     return text, findings

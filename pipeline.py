@@ -9,12 +9,12 @@ from playwright.sync_api import sync_playwright
 import database as db
 from scraper import scrape_job_with_guard, normalize_linkedin_job_id
 from posting_guard import guard as run_posting_guard
-from evaluator import evaluate_job
+from evaluator import evaluate_job, scrub_secrets
 from webhook import remove_inbox_job_by_url
 
 
-def _format_friendly_error(err: Exception, model_choice: str = "") -> str:
-    err_str = str(err)
+def _format_friendly_error(err: Exception, model_choice: str = "", api_key: str = "") -> str:
+    err_str = scrub_secrets(str(err), [api_key] if api_key else None)
     err_low = err_str.lower()
     is_gemini = "gemini" in (model_choice or "").lower() or "gemini" in err_low
     if any(x in err_low for x in ("rate_limit", "ratelimit", "429", "resource_exhausted", "quota")):
@@ -323,7 +323,7 @@ class PipelineManager:
                     if on_item_saved:
                         on_item_saved(url_)
                 except Exception as e:
-                    friendly_err = _format_friendly_error(e, model_choice)
+                    friendly_err = _format_friendly_error(e, model_choice, api_key=api_key)
                     print(f"[Pipeline Error] {url_}: {friendly_err}")
                     with self._lock:
                         self.failed_jobs += 1
@@ -391,16 +391,32 @@ class PipelineManager:
                     job_text = "Error: Indeed posting description was not captured in the browser. Open the posting on Indeed and re-capture with the Skippy extension."
                     sec_flags = []
                 else:
-                    # Try fast static fetch first; lazily launch shared Playwright browser only if needed
-                    job_text, sec_flags = scrape_job_with_guard(url, page=shared_page)
-                    if job_text.startswith("Error") and shared_page is None:
-                        try:
-                            playwright_ctx = sync_playwright().start()
-                            browser = playwright_ctx.chromium.launch(headless=True)
-                            shared_page = browser.new_page()
-                            job_text, sec_flags = scrape_job_with_guard(url, page=shared_page)
-                        except Exception as pw_err:
-                            job_text = f"Error launching browser fallback: {pw_err}"
+                    # Try fast static fetch first; lazily launch shared Playwright browser only when JS rendering is needed
+                    if shared_page is not None:
+                        job_text, sec_flags = scrape_job_with_guard(url, page=shared_page)
+                    else:
+                        job_text, sec_flags = scrape_job_with_guard(url, page=None, allow_browser_fallback=False)
+                        if job_text.startswith("Error: Static fetch returned insufficient content"):
+                            try:
+                                playwright_ctx = sync_playwright().start()
+                                browser = playwright_ctx.chromium.launch(headless=True)
+                                shared_page = browser.new_page()
+                                job_text, sec_flags = scrape_job_with_guard(url, page=shared_page)
+                            except Exception as pw_err:
+                                if browser is not None:
+                                    try:
+                                        browser.close()
+                                    except Exception:
+                                        pass
+                                    browser = None
+                                if playwright_ctx is not None:
+                                    try:
+                                        playwright_ctx.stop()
+                                    except Exception:
+                                        pass
+                                    playwright_ctx = None
+                                shared_page = None
+                                job_text = f"Error launching browser fallback: {scrub_secrets(str(pw_err), [api_key] if api_key else None)}"
 
                 # Immediate check right after scraping
                 if stop_evt.is_set():
@@ -428,7 +444,7 @@ class PipelineManager:
             while pending and not stop_evt.is_set():
                 _drain(block=True)
         except Exception as e:
-            friendly_err = _format_friendly_error(e, model_choice)
+            friendly_err = _format_friendly_error(e, model_choice, api_key=api_key)
             print(f"[Pipeline Fatal Error]: {friendly_err}")
             with self._lock:
                 self.last_error = friendly_err

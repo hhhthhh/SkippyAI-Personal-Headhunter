@@ -57,34 +57,25 @@ else
     exit 1
 fi
 
-# 4. Pre-create persistence files so Docker won't mount them as directories
-if [ ! -s custom_prompt.txt ] && [ -f custom_prompt.template.txt ]; then
-    cp custom_prompt.template.txt custom_prompt.txt 2>/dev/null || true
-fi
-if [ ! -s custom_user_prompt.txt ] && [ -f custom_prompt.template.txt ]; then
-    cp custom_prompt.template.txt custom_user_prompt.txt 2>/dev/null || true
-fi
-touch skippy.db .env resume.md custom_prompt.txt custom_user_prompt.txt profile_alignment.json prompt_presets.json app_settings.json 2>/dev/null || true
-if [ ! -s resumes.json ]; then
-    echo "{}" > resumes.json 2>/dev/null || true
-fi
-if [ ! -s inbox.json ]; then
-    echo "[]" > inbox.json 2>/dev/null || true
-fi
-if [ ! -s profile_alignment.json ]; then
-    echo "{}" > profile_alignment.json 2>/dev/null || true
-fi
-if [ ! -s prompt_presets.json ]; then
-    if [ -f prompt_presets.template.json ]; then
-        cp prompt_presets.template.json prompt_presets.json 2>/dev/null || true
-    else
-        echo "{}" > prompt_presets.json 2>/dev/null || true
+# 4. Prepare persistent data directory & migrate any legacy root state files
+mkdir -p data
+chmod 700 data 2>/dev/null || true
+for legacy_file in skippy.db .env resume.md resumes.json custom_prompt.txt custom_user_prompt.txt profile_alignment.json prompt_presets.json inbox.json app_settings.json; do
+    if [ -s "$legacy_file" ] && [ ! -e "data/$legacy_file" ]; then
+        cp -p "$legacy_file" "data/$legacy_file" 2>/dev/null || true
     fi
+done
+if [ ! -s data/custom_prompt.txt ] && [ -f custom_prompt.template.txt ]; then
+    cp custom_prompt.template.txt data/custom_prompt.txt 2>/dev/null || true
 fi
-if [ ! -s app_settings.json ]; then
-    echo "{}" > app_settings.json 2>/dev/null || true
+if [ ! -s data/custom_user_prompt.txt ] && [ -f custom_prompt.template.txt ]; then
+    cp custom_prompt.template.txt data/custom_user_prompt.txt 2>/dev/null || true
 fi
-chmod 600 skippy.db .env resume.md resumes.json inbox.json custom_prompt.txt custom_user_prompt.txt profile_alignment.json prompt_presets.json app_settings.json 2>/dev/null || true
+if [ ! -s data/prompt_presets.json ] && [ -f prompt_presets.template.json ]; then
+    cp prompt_presets.template.json data/prompt_presets.json 2>/dev/null || true
+fi
+chmod 600 data/* 2>/dev/null || true
+chmod 600 data/.env 2>/dev/null || true
 
 echo "🚀 Building and starting the Skippy container..."
 $DOCKER_COMPOSE up -d --build

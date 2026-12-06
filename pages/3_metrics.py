@@ -59,6 +59,11 @@ _INDUSTRY_ACRONYMS = {
     "NIST", "ISO", "PCI", "CISSP", "CISM", "CEH", "OSCP", "NLP", "AI",
     "ML", "ETL", "SaaS", "MDE", "WAF", "CASB", "EDR", "XDR"
 }
+_INDUSTRY_ACRONYM_MAP = {a.upper(): a for a in _INDUSTRY_ACRONYMS}
+
+
+def _has_word(low: str, *words: str) -> bool:
+    return any(re.search(rf"\b{re.escape(w)}\b", low) for w in words)
 
 
 def canonicalize_skill_label(raw_skill: str) -> str:
@@ -97,7 +102,7 @@ def canonicalize_skill_label(raw_skill: str) -> str:
     # 3. Legal & Regulatory Synonyms
     if "westlaw" in low or "lexisnexis" in low or ("legal research" in low and "research" in low):
         return "Legal Research (Westlaw / LexisNexis)"
-    if "clm" in low or "contract management" in low or "contract lifecycle" in low or "contract drafting" in low:
+    if _has_word(low, "clm") or "contract management" in low or "contract lifecycle" in low or "contract drafting" in low:
         return "Contract Drafting & Lifecycle Management (CLM)"
     if "regulatory compliance" in low or "statutory compliance" in low:
         return "Regulatory & Statutory Compliance"
@@ -109,9 +114,9 @@ def canonicalize_skill_label(raw_skill: str) -> str:
         return "Intellectual Property (IP)"
 
     # 4. Logistics, Operations & Supply Chain Synonyms
-    if "wms" in low or "warehouse management" in low:
+    if _has_word(low, "wms") or "warehouse management" in low:
         return "Warehouse Management Systems (WMS)"
-    if "tms" in low or "transportation management" in low:
+    if _has_word(low, "tms") or "transportation management" in low:
         return "Transportation Management Systems (TMS)"
     if "supply chain" in low or low in ("scm", "supply chain management"):
         return "Supply Chain Management (SCM)"
@@ -127,21 +132,21 @@ def canonicalize_skill_label(raw_skill: str) -> str:
         return "3PL / Carrier Vendor Management"
 
     # 5. HR & People Operations Synonyms
-    if any(k in low for k in ("workday", "adp", "bamboohr", "hris", "human resources information")):
+    if any(k in low for k in ("workday", "bamboohr", "hris", "human resources information")) or _has_word(low, "adp"):
         return "HRIS (Workday / ADP)"
     if "talent acquisition" in low or "full-cycle recruiting" in low or "recruiting" in low:
         return "Talent Acquisition & Full-Cycle Recruiting"
-    if "shrm" in low or "hrci" in low or "phr" in low or "sphr" in low:
+    if _has_word(low, "shrm", "hrci", "phr", "sphr"):
         return "SHRM / HRCI Certification"
     if "employee relations" in low or "labor relations" in low:
         return "Employee Relations & Dispute Resolution"
     if "compensation" in low or "total rewards" in low or "benefits administration" in low:
         return "Total Rewards (Compensation & Benefits)"
-    if "dei" in low or "diversity" in low:
+    if _has_word(low, "dei") or "diversity" in low:
         return "DEI & People Strategy"
 
     # 6. Finance & Accounting Synonyms
-    if "gaap" in low or "ifrs" in low:
+    if _has_word(low, "gaap", "ifrs"):
         return "GAAP / IFRS Accounting Standards"
     if "financial modeling" in low or "fp&a" in low or "financial planning" in low:
         return "Financial Modeling & FP&A"
@@ -149,13 +154,15 @@ def canonicalize_skill_label(raw_skill: str) -> str:
         return "CPA / Financial Audit"
     if "accounts payable" in low or "accounts receivable" in low or low in ("ap/ar", "ar/ap"):
         return "Accounts Payable & Receivable (AP/AR)"
-    if "netsuite" in low or ("sap" in low and "erp" in low):
+    if "netsuite" in low or (_has_word(low, "sap") and _has_word(low, "erp")):
         return "ERP Systems (SAP / NetSuite)"
 
     # 7. Common cybersecurity / IT / engineering synonyms
     if "microsoft defender" in low or low in ("mde", "defender for endpoint"):
         return "Microsoft Defender (MDE)"
-    if "sentinel" in low:
+    if low == "sentinel" or "microsoft sentinel" in low or "azure sentinel" in low or (
+        _has_word(low, "sentinel") and _has_word(low, "siem", "soar", "microsoft", "azure")
+    ):
         return "Microsoft Sentinel"
     if "entra id" in low or "active directory" in low or "azure ad" in low:
         return "Microsoft Entra ID / Active Directory"
@@ -194,10 +201,10 @@ def canonicalize_skill_label(raw_skill: str) -> str:
     words = []
     for w in cleaned.split():
         bare = re.sub(r"[^A-Za-z0-9+/&-]", "", w).upper()
-        if bare in _INDUSTRY_ACRONYMS:
+        if bare in _INDUSTRY_ACRONYM_MAP:
             prefix = re.match(r"^[^A-Za-z0-9]*", w).group(0)
             suffix = re.search(r"[^A-Za-z0-9]*$", w).group(0)
-            words.append(f"{prefix}{bare}{suffix}")
+            words.append(f"{prefix}{_INDUSTRY_ACRONYM_MAP[bare]}{suffix}")
         elif w.isupper() and len(w) >= 2:
             words.append(w)
         else:

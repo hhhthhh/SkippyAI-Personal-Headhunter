@@ -20,7 +20,6 @@ from database import normalize_job_url, extract_linkedin_job_id as normalize_lin
 
 LINKEDIN_SEARCH_URL = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
 LINKEDIN_DETAIL_URL = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting"
-LINKEDIN_HOST_RE = re.compile(r"(^|\.)linkedin\.com$", re.I)
 
 FREEHIRE_BASE_URL = "https://freehire.me"
 FREEHIRE_AGENT_SEARCH_PATH = "/api/v1/agent/jobs/search"
@@ -113,26 +112,67 @@ def _read_bounded_json(resp: requests.Response, max_bytes: int = MAX_ATS_JSON_BY
     return resp.json()
 
 
-def is_safe_url(url: str, allow_unresolved: bool = True) -> bool:
+_NAT64_PREFIX_1 = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_PREFIX_2 = ipaddress.ip_network("64:ff9b:1::/48")
+_IPV4_TRANSLATED_PREFIX = ipaddress.ip_network("::ffff:0:0/96")
+
+
+def _is_global_ip(ip_obj) -> bool:
+    """Returns True iff IP (including mapped, NAT64, and IPv4-translated addresses) is globally routable."""
+    if getattr(ip_obj, "ipv4_mapped", None) is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        for net in (_NAT64_PREFIX_1, _NAT64_PREFIX_2, _IPV4_TRANSLATED_PREFIX):
+            if ip_obj in net:
+                embedded_v4 = ipaddress.IPv4Address(int(ip_obj) & 0xFFFFFFFF)
+                if not (
+                    embedded_v4.is_global
+                    and not embedded_v4.is_multicast
+                    and not embedded_v4.is_private
+                    and not embedded_v4.is_loopback
+                    and not embedded_v4.is_link_local
+                    and not embedded_v4.is_reserved
+                    and not embedded_v4.is_unspecified
+                ):
+                    return False
+    return bool(
+        ip_obj.is_global
+        and not ip_obj.is_multicast
+        and not ip_obj.is_private
+        and not ip_obj.is_loopback
+        and not ip_obj.is_link_local
+        and not ip_obj.is_reserved
+        and not ip_obj.is_unspecified
+    )
+
+
+def is_safe_url(url: str, allow_unresolved: bool = False) -> bool:
     """
     Validates that a URL is a safe public HTTP or HTTPS URL.
     Blocks SSRF targets including loopback, local network, CGNAT/Tailscale,
-    link-local (cloud metadata), and non-HTTP schemes (file://, javascript:, data:, etc.).
+    link-local (cloud metadata), NAT64/IPv4-translated ranges, backslash parser differentials,
+    and non-HTTP schemes (file://, javascript:, data:, etc.).
     """
     if not url or not isinstance(url, str):
         return False
-        
+
+    raw = url.strip()
+    if "\\" in raw or re.search(r"[\x00-\x20\x7f]", raw):
+        return False
+
     try:
-        parsed = urlparse(url.strip())
+        parsed = urlparse(raw)
         if parsed.scheme.lower() not in ("http", "https"):
             return False
-            
+
         hostname = parsed.hostname
         if not hostname:
             return False
-            
-        hostname_lower = hostname.lower()
-        
+
+        hostname_lower = hostname.rstrip(".").lower()
+        if not hostname_lower:
+            return False
+
         # Block localhost and local development aliases
         blocked_names = {
             "localhost", "localhost.localdomain", "broadcasthost",
@@ -140,36 +180,31 @@ def is_safe_url(url: str, allow_unresolved: bool = True) -> bool:
         }
         if hostname_lower in blocked_names:
             return False
-            
+
         if hostname_lower.endswith((".localhost", ".local", ".internal")):
             return False
-            
+
         # Check if the hostname is a direct IP address
         try:
             ip = ipaddress.ip_address(hostname_lower)
-            if getattr(ip, "ipv4_mapped", None) is not None:
-                ip = ip.ipv4_mapped
-            if not ip.is_global or ip.is_multicast:
-                return False
-            return True
+            return _is_global_ip(ip)
         except ValueError:
             pass
-            
+
         # For domain names, resolve to IP addresses and ensure all are globally routable
         try:
-            addr_info = socket.getaddrinfo(hostname, None)
+            addr_info = socket.getaddrinfo(hostname_lower, None)
+            if not addr_info:
+                return False
             for item in addr_info:
                 ip = ipaddress.ip_address(item[4][0])
-                if getattr(ip, "ipv4_mapped", None) is not None:
-                    ip = ip.ipv4_mapped
-                if not ip.is_global or ip.is_multicast:
+                if not _is_global_ip(ip):
                     return False
         except (socket.gaierror, socket.herror, OSError):
-            # If DNS lookup is unavailable (e.g. offline sandbox), permit domains with a valid structure
             if allow_unresolved and "." in hostname_lower:
                 return True
             return False
-            
+
         return True
     except Exception:
         return False
@@ -699,11 +734,15 @@ def _attach_ssrf_route_guard(page) -> None:
     try:
         page.route("**/*", _route_handler)
         setattr(page, "_skippy_ssrf_guarded", True)
-    except Exception:
-        pass
+    except Exception as e:
+        raise RuntimeError(f"Failed to attach SSRF route guard: {e}") from e
 
 
-def scrape_job_with_guard(url: str, page: Page = None) -> Tuple[str, List[str]]:
+def scrape_job_with_guard(
+    url: str,
+    page: Page = None,
+    allow_browser_fallback: bool = True,
+) -> Tuple[str, List[str]]:
     """
     Scrapes a job URL and returns (cleaned_text, security_flags).
     Automatically routes LinkedIn job URLs to the unauthenticated LinkedIn Guest API,
@@ -763,46 +802,54 @@ def scrape_job_with_guard(url: str, page: Page = None) -> Tuple[str, List[str]]:
             response = resp
             break
 
-        if response is not None:
-            try:
-                # Also validate any history/final URL if underlying transport followed redirects
-                for hist_resp in getattr(response, "history", []) or []:
-                    hist_url = getattr(hist_resp, "url", "")
-                    if hist_url and not is_safe_url(hist_url):
-                        return f"Error: URL redirected through a disallowed address: {hist_url}", []
-                if getattr(response, "url", "") and not is_safe_url(response.url):
-                    return f"Error: URL redirected to a disallowed address: {response.url}", []
+        if response is None:
+            return "Error: Too many redirects.", []
 
-                content_type = (getattr(response, "headers", {}) or {}).get("Content-Type", "").lower()
-                if any(content_type.startswith(prefix) for prefix in _BLOCKED_CONTENT_PREFIXES):
-                    return f"Error: Unsupported binary Content-Type ({content_type}).", []
+        try:
+            # Also validate any history/final URL if underlying transport followed redirects
+            for hist_resp in getattr(response, "history", []) or []:
+                hist_url = getattr(hist_resp, "url", "")
+                if hist_url and not is_safe_url(hist_url):
+                    return f"Error: URL redirected through a disallowed address: {hist_url}", []
+            if getattr(response, "url", "") and not is_safe_url(response.url):
+                return f"Error: URL redirected to a disallowed address: {response.url}", []
 
-                if response.status_code == 200:
-                    raw_body = _read_bounded_text(response, MAX_RESPONSE_BYTES)
-                    cleaned_text, sec_flags = _extract_guarded_text_from_html(raw_body)
-                    if len(cleaned_text) > 300:
-                        return cleaned_text, sec_flags
-            finally:
-                if callable(getattr(response, "close", None)):
-                    response.close()
+            content_type = (getattr(response, "headers", {}) or {}).get("Content-Type", "").lower()
+            if any(content_type.startswith(prefix) for prefix in _BLOCKED_CONTENT_PREFIXES):
+                return f"Error: Unsupported binary Content-Type ({content_type}).", []
+
+            if response.status_code == 200:
+                raw_body = _read_bounded_text(response, MAX_RESPONSE_BYTES)
+                cleaned_text, sec_flags = _extract_guarded_text_from_html(raw_body)
+                if len(cleaned_text) > 300:
+                    return cleaned_text, sec_flags
+        finally:
+            if callable(getattr(response, "close", None)):
+                response.close()
     except Exception:
         pass
+
+    if not allow_browser_fallback:
+        return "Error: Static fetch returned insufficient content (browser fallback required).", []
 
     # 3. MANUAL MODE FALLBACK: Spin up a temporary headless browser
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            temp_page = browser.new_page(user_agent=headers["User-Agent"])
-            _attach_ssrf_route_guard(temp_page)
-            temp_page.goto(url, wait_until="domcontentloaded", timeout=15000)
-            current_url = getattr(temp_page, "url", None)
-            if isinstance(current_url, str) and current_url and not is_safe_url(current_url):
-                browser.close()
-                return f"Error: URL redirected to a disallowed address: {current_url}", []
-            html_content = temp_page.content()
-            browser.close()
-
-            return _extract_guarded_text_from_html(html_content)
+            try:
+                temp_page = browser.new_page(user_agent=headers["User-Agent"])
+                _attach_ssrf_route_guard(temp_page)
+                temp_page.goto(url, wait_until="domcontentloaded", timeout=15000)
+                current_url = getattr(temp_page, "url", None)
+                if isinstance(current_url, str) and current_url and not is_safe_url(current_url):
+                    return f"Error: URL redirected to a disallowed address: {current_url}", []
+                html_content = temp_page.content()
+                return _extract_guarded_text_from_html(html_content)
+            finally:
+                try:
+                    browser.close()
+                except Exception:
+                    pass
     except Exception as e:
         return f"Error scraping URL via temporary browser: {str(e)}", []
 
@@ -953,10 +1000,10 @@ def fetch_greenhouse_board(
         title = item.get("title", "")
         loc_obj = item.get("location") or {}
         location = loc_obj.get("name", "Not Specified") if isinstance(loc_obj, dict) else str(loc_obj)
-        departments = [d.get("name") for d in item.get("departments", []) if isinstance(d, dict) and d.get("name")]
+        departments = [d.get("name") for d in (item.get("departments") or []) if isinstance(d, dict) and d.get("name")]
         dept_str = ", ".join(departments) if departments else "General"
 
-        html_content = html.unescape(item.get("content", ""))
+        html_content = html.unescape(item.get("content") or "")
         clean_text = ""
         sec_flags = []
         if html_content:
@@ -1081,14 +1128,44 @@ def fetch_lever_board(
         cats = item.get("categories") or {}
         location = cats.get("location", "Not Specified") if isinstance(cats, dict) else "Not Specified"
         team = cats.get("team", "General") if isinstance(cats, dict) else "General"
-        clean_text = item.get("descriptionPlain") or ""
-        sec_flags = []
-        if not clean_text and item.get("description"):
-            clean_text, guard_findings = run_posting_guard(html.unescape(item.get("description")), mode="html")
-            sec_flags = list(guard_findings.get("security_flags") or [])
-        elif clean_text:
-            clean_text, guard_findings = run_posting_guard(clean_text, mode="text")
-            sec_flags = list(guard_findings.get("security_flags") or [])
+        desc_sections: list[str] = []
+        sec_flags: list[str] = []
+
+        def _append_guarded(raw_val: str, mode: str, heading: str = "") -> None:
+            raw_str = (raw_val or "").strip()
+            if not raw_str:
+                return
+            source_str = html.unescape(raw_str) if mode == "html" else raw_str
+            cleaned_part, guard_findings = run_posting_guard(source_str, mode=mode)
+            for fl in guard_findings.get("security_flags") or []:
+                if fl and fl not in sec_flags:
+                    sec_flags.append(fl)
+            part_text = (cleaned_part or "").strip()
+            if not part_text:
+                return
+            desc_sections.append(f"{heading}\n{part_text}" if heading else part_text)
+
+        if item.get("descriptionPlain"):
+            _append_guarded(item.get("descriptionPlain"), mode="text")
+        elif item.get("description"):
+            _append_guarded(item.get("description"), mode="html")
+
+        for lst in item.get("lists") or []:
+            if not isinstance(lst, dict):
+                continue
+            list_heading = (lst.get("text") or "").strip()
+            list_content = lst.get("content") or ""
+            if list_content:
+                _append_guarded(list_content, mode="html", heading=list_heading)
+            elif list_heading:
+                _append_guarded(list_heading, mode="text")
+
+        if item.get("additionalPlain"):
+            _append_guarded(item.get("additionalPlain"), mode="text")
+        elif item.get("additional"):
+            _append_guarded(item.get("additional"), mode="html")
+
+        clean_text = "\n\n".join(desc_sections)
 
         created_ms = item.get("createdAt", 0)
         date_str = ""

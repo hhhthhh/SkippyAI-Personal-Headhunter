@@ -79,7 +79,8 @@ app_settings.json
 *.docx
 *.pdf
 
-# Runtime queues and temporary files
+# Runtime queues, Docker volume data, and temporary files
+data/
 inbox.json
 *.tmp
 *.temp

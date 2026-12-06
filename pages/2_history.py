@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from utils import load_resumes, combine_selected_resumes, render_ats_resume_downloads, render_ats_resume_editor_panel, sync_text_editor_state, navigate_to_page
+from utils import load_resumes, combine_selected_resumes, render_ats_resume_downloads, render_ats_resume_editor_panel, sync_text_editor_state, navigate_to_page, render_auto_scroll_script
 import database as db
 from evaluator import (
     tailor_resume,
@@ -23,6 +23,8 @@ from evaluator import (
     review_and_refine_document,
     format_audit_report_markdown,
     get_fit_band,
+    parse_api_keys,
+    scrub_secrets,
 )
 
 st.title("📁 Evaluations")
@@ -459,28 +461,47 @@ def _render_document_generation_panel(
     if st.button(f"⚡ Generate {doc_type}", key=f"btn_{cache_key}", type="primary"):
         with st.spinner(f"Generating {doc_type}..."):
             try:
-                common_args = (
-                    active_resume_for_gen,
-                    job_text,
-                    st.session_state.get("model_choice"),
-                    st.session_state.get("user_api_key"),
-                    st.session_state.get("local_base_url"),
-                    st.session_state.get("local_model_name"),
-                )
-                extra_kwargs = {
+                clean_company = str(item.get("Company") or "").strip()
+                if clean_company == "Unknown Company":
+                    clean_company = ""
+                clean_position = str(item.get("Position") or "").strip()
+                gen_kwargs = {
+                    "master_resume": active_resume_for_gen,
+                    "job_description": job_text,
+                    "model_choice": st.session_state.get("model_choice"),
+                    "api_key": st.session_state.get("user_api_key"),
+                    "local_base_url": st.session_state.get("local_base_url") or "",
+                    "local_model_name": st.session_state.get("local_model_name") or "",
                     "skip_guard": True,
                 }
                 if doc_type == "Interview Prep":
-                    extra_kwargs.update(
+                    gen_kwargs.update(
                         missing_skills=str(item.get("Missing Skills") or ""),
                         tailored_resume=str(item.get("Tailored Resume") or ""),
                         cover_letter=str(item.get("Cover Letter") or ""),
                         interview_stage=interview_stage,
                     )
                 elif doc_type == "Followup Note":
-                    extra_kwargs["scenario"] = followup_type
+                    gen_kwargs.update(
+                        note_type=followup_type,
+                        company_name=clean_company,
+                        position_name=clean_position,
+                        tailored_resume=str(item.get("Tailored Resume") or ""),
+                        cover_letter=str(item.get("Cover Letter") or ""),
+                    )
+                elif doc_type == "Outreach Message":
+                    gen_kwargs.update(
+                        company_name=clean_company,
+                        position_name=clean_position,
+                        tailored_resume=str(item.get("Tailored Resume") or ""),
+                    )
+                elif doc_type == "Company Intel":
+                    gen_kwargs.update(
+                        company_name=clean_company,
+                        position_name=clean_position,
+                    )
 
-                content = generator_func(*common_args, **extra_kwargs)
+                content = generator_func(**gen_kwargs)
 
                 audit_md = ""
                 if doc_type in ("Tailored Resume", "Cover Letter"):
@@ -496,14 +517,17 @@ def _render_document_generation_panel(
                             local_model_name=st.session_state.get("local_model_name", ""),
                             skip_guard=True,
                         )
-                        if audit_res.revised_document and len(audit_res.revised_document.strip()) > 50:
+                        revised = (audit_res.revised_document or "").strip()
+                        orig_len = len((content or "").strip())
+                        if revised and len(revised) > 50 and (orig_len < 100 or len(revised) >= orig_len // 2):
                             content = audit_res.revised_document
                         audit_md = format_audit_report_markdown(audit_res, doc_label=doc_type)
                         st.session_state.pop(audit_warn_key, None)
                     except Exception as a_err:
                         audit_md = ""
+                        safe_a_err = scrub_secrets(str(a_err), parse_api_keys(st.session_state.get("user_api_key", "")))
                         st.session_state[audit_warn_key] = (
-                            f"Automatic fact-check could not run ({a_err}). "
+                            f"Automatic fact-check could not run ({safe_a_err}). "
                             "Review your draft carefully or click **Generate Fact-Check Report** below to retry."
                         )
 
@@ -520,7 +544,8 @@ def _render_document_generation_panel(
                 st.session_state["active_job_url"] = url
                 safe_fragment_rerun()
             except Exception as e:
-                st.error(f"Error generating {doc_type}: {e}")
+                safe_err = scrub_secrets(str(e), parse_api_keys(st.session_state.get("user_api_key", "")))
+                st.error(f"Error generating {doc_type}: {safe_err}")
 
 
 def _render_document_audit_section(
@@ -561,6 +586,17 @@ def _render_document_audit_section(
                             local_model_name=st.session_state.get("local_model_name", ""),
                             skip_guard=True,
                         )
+                        revised = (audit_res.revised_document or "").strip()
+                        orig_stripped = (edited_doc or "").strip()
+                        if (
+                            revised
+                            and len(revised) > 50
+                            and (len(orig_stripped) < 100 or len(revised) >= len(orig_stripped) // 2)
+                            and revised != orig_stripped
+                        ):
+                            st.session_state[cache_key] = audit_res.revised_document
+                            item[doc_type] = audit_res.revised_document
+                            db.update_job_field(url, doc_type, audit_res.revised_document)
                         audit_md = format_audit_report_markdown(audit_res, doc_label=doc_type)
                         merged_audit = db.set_doc_audit(item.get("Reviewer Audit", ""), doc_type, audit_md)
                         st.session_state[audit_cache_key] = audit_md
@@ -747,7 +783,6 @@ def render_active_job_dossier(item: dict):
         company = ""
     company_suffix = f" at {company}" if company else ""
     deadline_badge = format_deadline_badge(item.get("Deadline", ""))
-    deadline_header = f" · 🗓️ {deadline_badge}" if deadline_badge != "—" else ""
     raw_url = str(item.get("URL") or "")
     card_hash = hashlib.sha256((raw_url or item.get("Position", "")).encode("utf-8", errors="ignore")).hexdigest()[:12]
 
@@ -1105,40 +1140,7 @@ else:
 
         if current_scroll_nonce > 0 and current_scroll_nonce != last_scrolled_nonce:
             st.session_state["_last_executed_scroll_nonce"] = current_scroll_nonce
-
-            st.iframe(
-                f"""<!DOCTYPE html>
-                <html>
-                <head>
-                <style>html, body {{ margin: 0; padding: 0; border: none; overflow: hidden; background: transparent; }}</style>
-                </head>
-                <body>
-                <script>
-                (function() {{
-                    let attempts = 0;
-                    const maxAttempts = 60;
-                    const interval = setInterval(function() {{
-                        attempts++;
-                        try {{
-                            const doc = window.parent ? window.parent.document : document;
-                            const target = doc.getElementById('active_job_workspace');
-                            if (target) {{
-                                clearInterval(interval);
-                                target.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
-                            }} else if (attempts >= maxAttempts) {{
-                                clearInterval(interval);
-                            }}
-                        }} catch (e) {{
-                            if (attempts >= maxAttempts) clearInterval(interval);
-                        }}
-                    }}, 30);
-                }})();
-                </script>
-                <!-- nonce: {current_scroll_nonce} -->
-                </body>
-                </html>""",
-                height=1,
-            )
+            render_auto_scroll_script("active_job_workspace", current_scroll_nonce, fallback_top=False)
     else:
         st.info("Select a row in the table above to view its detailed evaluation dossier and generate tailored materials.")
 

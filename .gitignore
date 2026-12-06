@@ -36,8 +36,9 @@ skippy.db
 *.sqlite3
 *.sqlite
 
-# Incoming job queue
+# Incoming job queue & Docker data directory
 inbox.json
+data/
 
 # ------------------------------------------------------------------------------
 # 3. Virtual Environments & Local Runtimes

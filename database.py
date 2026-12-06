@@ -1,4 +1,5 @@
 import sqlite3
+import errno
 import os
 import json
 import re
@@ -9,6 +10,8 @@ from functools import lru_cache
 from urllib.parse import urlparse, parse_qs, parse_qsl, urlencode
 
 _SETTINGS_FILE_LOCK = threading.Lock()
+_ENV_FILE_LOCK = threading.Lock()
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _LINKEDIN_HOST_RE = re.compile(r"(^|\.)linkedin\.com$", re.I)
 _INDEED_HOST_RE = re.compile(r"(^|\.)indeed\.[a-z]{2,3}(?:\.[a-z]{2})?$", re.I)
@@ -25,12 +28,22 @@ _JOB_ID_QUERY_PARAMS = frozenset({
     "vjk",
 })
 
-DB_FILE = "skippy.db"
-DB_PATH = "skippy.db"
-PROFILE_JSON_FILE = "profile_alignment.json"
-SETTINGS_JSON_FILE = "app_settings.json"
-RESUMES_JSON_FILE = "resumes.json"
-PROMPT_PRESETS_JSON_FILE = "prompt_presets.json"
+def get_data_path(filename: str) -> str:
+    """Resolves persistence paths under SKIPPY_DATA_DIR when configured (e.g. Docker directory mount)."""
+    data_dir = os.environ.get("SKIPPY_DATA_DIR", "").strip()
+    if not data_dir:
+        return filename
+    os.makedirs(data_dir, exist_ok=True)
+    return os.path.join(data_dir, filename)
+
+
+_DEFAULT_DB_FILE = get_data_path("skippy.db")
+DB_FILE = _DEFAULT_DB_FILE
+DB_PATH = _DEFAULT_DB_FILE
+PROFILE_JSON_FILE = get_data_path("profile_alignment.json")
+SETTINGS_JSON_FILE = get_data_path("app_settings.json")
+RESUMES_JSON_FILE = get_data_path("resumes.json")
+PROMPT_PRESETS_JSON_FILE = get_data_path("prompt_presets.json")
 SCHEMA_VERSION = 2
 
 # Strict whitelist of allowable columns to completely eliminate SQL injection
@@ -70,7 +83,7 @@ ALLOWED_UPDATE_FIELDS = frozenset({
 
 def _resolve_db_path() -> str:
     """Resolves the active database path while maintaining compatibility with callers overriding DB_PATH or DB_FILE."""
-    if DB_PATH != "skippy.db":
+    if DB_PATH != _DEFAULT_DB_FILE:
         return DB_PATH
     return DB_FILE
 
@@ -97,8 +110,10 @@ def atomic_write_text(filepath: str, content: str) -> None:
         secure_file_permissions(tmp_file)
         try:
             os.replace(tmp_file, filepath)
-        except OSError:
-            # Fallback for Docker single-file bind mounts (Errno 16: Device or resource busy)
+        except OSError as replace_err:
+            if replace_err.errno not in (errno.EBUSY, errno.EXDEV, errno.EPERM, errno.EACCES):
+                raise
+            # Fallback only when atomic rename is disallowed on a bind/cross-device mount
             with open(filepath, "w", encoding="utf-8") as f:
                 f.write(content)
             secure_file_permissions(filepath)
@@ -107,13 +122,13 @@ def atomic_write_text(filepath: str, content: str) -> None:
                     os.remove(tmp_file)
                 except OSError:
                     pass
-    except Exception as e:
+    except Exception:
         if os.path.exists(tmp_file):
             try:
                 os.remove(tmp_file)
             except OSError:
                 pass
-        raise e
+        raise
 
 
 def atomic_write_json(filepath: str, data: any, indent: int = 2) -> None:
@@ -122,38 +137,48 @@ def atomic_write_json(filepath: str, data: any, indent: int = 2) -> None:
 
 
 def set_env_var_safe(key: str, value: str, env_file: str = ".env") -> None:
-    """Safely updates an environment variable in memory and persists to .env (Docker safe)."""
+    """Safely updates an environment variable in memory and persists to .env without newline injection."""
     from dotenv import set_key
-    clean_val = (value or "").strip().strip("'\"")
-    try:
-        set_key(env_file, key, clean_val, quote_mode="always")
-    except OSError:
-        lines = []
-        if os.path.exists(env_file):
-            try:
+
+    if not key or not _ENV_KEY_RE.match(key):
+        raise ValueError(f"Invalid environment variable name: {key!r}")
+
+    raw_val = str(value or "").replace("\x00", "").strip().strip("'\"")
+    if "\n" in raw_val or "\r" in raw_val:
+        if key == "USER_API_KEY":
+            tokens = [t.strip().strip("'\"") for t in re.split(r"[\r\n]+", raw_val) if t.strip().strip("'\"")]
+            clean_val = ",".join(tokens)
+        else:
+            raise ValueError(f"Environment variable {key!r} cannot contain newline characters.")
+    else:
+        clean_val = raw_val
+
+    with _ENV_FILE_LOCK:
+        try:
+            set_key(env_file, key, clean_val, quote_mode="always")
+        except OSError as set_err:
+            if set_err.errno not in (errno.EBUSY, errno.EXDEV):
+                raise
+            lines: list[str] = []
+            if os.path.exists(env_file):
                 with open(env_file, "r", encoding="utf-8") as f:
                     lines = f.readlines()
-            except OSError:
-                lines = []
-        escaped_val = clean_val.replace("\\", "\\\\").replace("'", "\\'")
-        new_line = f"{key}='{escaped_val}'\n"
-        updated = False
-        for i, line in enumerate(lines):
-            if line.lstrip().startswith(f"{key}="):
-                lines[i] = new_line
-                updated = True
-                break
-        if not updated:
-            if lines and not lines[-1].endswith("\n"):
-                lines[-1] += "\n"
-            lines.append(new_line)
-        try:
+            escaped_val = clean_val.replace("\\", "\\\\").replace("'", "\\'")
+            new_line = f"{key}='{escaped_val}'\n"
+            updated = False
+            for i, line in enumerate(lines):
+                if line.lstrip().startswith(f"{key}="):
+                    lines[i] = new_line
+                    updated = True
+                    break
+            if not updated:
+                if lines and not lines[-1].endswith("\n"):
+                    lines[-1] += "\n"
+                lines.append(new_line)
             with open(env_file, "w", encoding="utf-8") as f:
                 f.writelines(lines)
-        except OSError:
-            pass
-    os.environ[key] = clean_val
-    secure_file_permissions(env_file)
+        os.environ[key] = clean_val
+        secure_file_permissions(env_file)
 
 
 def get_connection() -> sqlite3.Connection:
@@ -1431,8 +1456,8 @@ _parse_timestamp_to_dt = parse_date_safely
 _TITLE_STOPWORDS = frozenset({
     "senior", "sr", "junior", "jr", "lead", "staff", "principal", "associate",
     "ii", "iii", "iv", "level", "1", "2", "3", "remote", "hybrid", "onsite",
-    "full-time", "part-time", "contract", "intern", "internship", "the", "and", "or",
-    "of", "in", "at", "for", "to", "with"
+    "full-time", "part-time", "full", "part", "time", "contract", "intern", "internship",
+    "the", "and", "or", "of", "in", "at", "for", "to", "with"
 })
 
 
@@ -1535,8 +1560,6 @@ def detect_job_reposts(
         return []
 
     now = datetime.now()
-    normalized_curr_url = normalize_job_url(current_url)
-    curr_li_id = extract_linkedin_job_id(current_url)
 
     candidates = _load_company_posting_index().get(company_clean.lower(), [])
 
@@ -1547,12 +1570,14 @@ def detect_job_reposts(
         norm_url = normalize_job_url(cand_url)
         cand_li_id = extract_linkedin_job_id(cand_url)
 
-        is_same_item = (norm_url and norm_url == normalized_curr_url) or (curr_li_id and cand_li_id and curr_li_id == cand_li_id)
         cand_tokens = _extract_title_tokens(cand.get("title", ""))
+        if not cand_tokens:
+            continue
         overlap = role_tokens.intersection(cand_tokens)
 
-        # Title similarity threshold: at least 50% overlap or >= 2 core tokens
-        if len(overlap) >= max(1, len(role_tokens) // 2) or len(overlap) >= 2:
+        min_role = 1 if len(role_tokens) == 1 else max(2, (len(role_tokens) + 1) // 2)
+        min_cand = 1 if len(cand_tokens) == 1 else max(2, (len(cand_tokens) + 1) // 2)
+        if len(overlap) >= min_role and len(overlap) >= min_cand:
             dt = _parse_timestamp_to_dt(cand.get("date_str", ""))
             if dt:
                 days_ago = (now - dt).days
@@ -1566,7 +1591,6 @@ def detect_job_reposts(
                         "dt": dt,
                         "days_ago": days_ago,
                         "status": cand.get("status", ""),
-                        "is_current": is_same_item,
                         "source_table": cand.get("source_table", ""),
                     }
                     existing = by_posting_key.get(posting_key)
@@ -1582,8 +1606,6 @@ def detect_job_reposts(
                         if cand.get("source_table") == "jobs" and existing.get("source_table") != "jobs":
                             existing["status"] = event_obj["status"]
                             existing["source_table"] = "jobs"
-                        if is_same_item:
-                            existing["is_current"] = True
 
     matched_events = list(by_posting_key.values())
     if len(matched_events) < 2:

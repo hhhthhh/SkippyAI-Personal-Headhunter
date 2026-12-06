@@ -45,35 +45,24 @@ IF %ERRORLEVEL% NEQ 0 (
     set DOCKER_COMPOSE=docker-compose
 )
 
-:: 4. Pre-create persistence files so Docker won't create directories
-if not exist "skippy.db" type nul > "skippy.db"
-if not exist ".env" type nul > ".env"
-if not exist "resume.md" type nul > "resume.md"
-if not exist "resumes.json" echo {} > "resumes.json"
-if not exist "custom_prompt.txt" (
-    if exist "custom_prompt.template.txt" (
-        copy /y "custom_prompt.template.txt" "custom_prompt.txt" >nul
-    ) else (
-        type nul > "custom_prompt.txt"
+:: 4. Prepare persistent data directory and migrate any legacy root state files
+if not exist "data" mkdir "data"
+for %%F in (skippy.db .env resume.md resumes.json custom_prompt.txt custom_user_prompt.txt profile_alignment.json prompt_presets.json inbox.json app_settings.json) do (
+    if exist "%%F" (
+        for %%S in ("%%F") do if %%~zS GTR 0 (
+            if not exist "data\%%F" copy /y "%%F" "data\%%F" >nul
+        )
     )
 )
-if not exist "custom_user_prompt.txt" (
-    if exist "custom_prompt.template.txt" (
-        copy /y "custom_prompt.template.txt" "custom_user_prompt.txt" >nul
-    ) else (
-        type nul > "custom_user_prompt.txt"
-    )
+if not exist "data\custom_prompt.txt" (
+    if exist "custom_prompt.template.txt" copy /y "custom_prompt.template.txt" "data\custom_prompt.txt" >nul
 )
-if not exist "profile_alignment.json" echo {} > "profile_alignment.json"
-if not exist "inbox.json" echo [] > "inbox.json"
-if not exist "prompt_presets.json" (
-    if exist "prompt_presets.template.json" (
-        copy /y "prompt_presets.template.json" "prompt_presets.json" >nul
-    ) else (
-        echo {} > "prompt_presets.json"
-    )
+if not exist "data\custom_user_prompt.txt" (
+    if exist "custom_prompt.template.txt" copy /y "custom_prompt.template.txt" "data\custom_user_prompt.txt" >nul
 )
-if not exist "app_settings.json" echo {} > "app_settings.json"
+if not exist "data\prompt_presets.json" (
+    if exist "prompt_presets.template.json" copy /y "prompt_presets.template.json" "data\prompt_presets.json" >nul
+)
 
 echo Building and starting the Skippy container...
 %DOCKER_COMPOSE% up -d --build

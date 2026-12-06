@@ -1,7 +1,6 @@
 import streamlit as st
 import os
 import re
-import json
 from utils import (
     initialize_core_state,
     load_resumes,
@@ -99,6 +98,7 @@ if "pending_resume_editor_text" in st.session_state:
     pending_txt = st.session_state.pop("pending_resume_editor_text")
     st.session_state["vault_resume_editor_text"] = pending_txt
     st.session_state["_vault_editor_draft"] = pending_txt
+    st.session_state["_vault_editor_draft_name"] = st.session_state.get("vault_resume_selector")
 if "pending_new_resume_name" in st.session_state:
     st.session_state["new_resume_name_input"] = st.session_state.pop("pending_new_resume_name")
 
@@ -106,9 +106,14 @@ if "vault_resume_selector" not in st.session_state or st.session_state.vault_res
     st.session_state.vault_resume_selector = resume_names[0] if resume_names else "Master Resume"
 
 default_vault_text = resumes_vault.get(st.session_state.vault_resume_selector, "")
-if "_vault_editor_draft" not in st.session_state:
+if (
+    "_vault_editor_draft" not in st.session_state
+    or st.session_state.get("_vault_editor_draft_name") != st.session_state.vault_resume_selector
+):
     st.session_state["_vault_editor_draft"] = default_vault_text
-if "vault_resume_editor_text" not in st.session_state:
+    st.session_state["_vault_editor_draft_name"] = st.session_state.vault_resume_selector
+    st.session_state["vault_resume_editor_text"] = default_vault_text
+elif "vault_resume_editor_text" not in st.session_state:
     st.session_state.vault_resume_editor_text = st.session_state["_vault_editor_draft"]
 
 def on_vault_resume_change():
@@ -116,6 +121,7 @@ def on_vault_resume_change():
     if chosen_res in resumes_vault:
         st.session_state.vault_resume_editor_text = resumes_vault[chosen_res]
         st.session_state["_vault_editor_draft"] = resumes_vault[chosen_res]
+        st.session_state["_vault_editor_draft_name"] = chosen_res
 
 r_col1, r_col2, r_col3 = st.columns([3.0, 2.2, 1.2])
 with r_col1:
@@ -163,6 +169,7 @@ elif editor_view_mode == "🔀 Split View (Edit & Preview)":
             height=520,
         )
         st.session_state["_vault_editor_draft"] = current_vault_text
+        st.session_state["_vault_editor_draft_name"] = selected_resume_name
     with sp2:
         st.caption("📄 **Live ATS Template Preview**")
         st.markdown(render_ats_resume_html(current_vault_text, template_style="classic"), unsafe_allow_html=True)
@@ -174,6 +181,7 @@ else:
         help="Press Ctrl+Enter to apply changes before saving.",
     )
     st.session_state["_vault_editor_draft"] = current_vault_text
+    st.session_state["_vault_editor_draft_name"] = selected_resume_name
 
 new_res_name = st.text_input(
     "Name for New Resume Profile (Optional — used when clicking '➕ Save as New Resume'):",
@@ -184,13 +192,16 @@ new_res_name = st.text_input(
 rc1, rc2, rc3 = st.columns(3)
 with rc1:
     if st.button("💾 Save Changes to Current Resume", type="primary", width="stretch"):
-        resumes_vault[selected_resume_name] = current_vault_text
-        save_resumes(resumes_vault)
-        st.session_state["resumes_vault"] = resumes_vault
-        st.session_state.resume_text = combine_selected_resumes(
-            st.session_state.get("selected_resumes", [selected_resume_name]), resumes_vault
-        )
-        st.success(f"Saved changes to '{selected_resume_name}'!")
+        if not (current_vault_text or "").strip():
+            st.warning("Resume content cannot be empty. Use '🗑️ Delete Resume' to remove a resume profile.")
+        else:
+            resumes_vault[selected_resume_name] = current_vault_text
+            save_resumes(resumes_vault)
+            st.session_state["resumes_vault"] = resumes_vault
+            st.session_state.resume_text = combine_selected_resumes(
+                st.session_state.get("selected_resumes", [selected_resume_name]), resumes_vault
+            )
+            st.success(f"Saved changes to '{selected_resume_name}'!")
 with rc2:
     if st.button("➕ Save as New Resume Profile", width="stretch"):
         clean_new = new_res_name.strip()
@@ -198,6 +209,8 @@ with rc2:
             st.warning("Please enter a name above for the new resume profile.")
         elif len(clean_new) > 80 or re.search(r"[\x00-\x1f]", clean_new):
             st.warning("Please enter a valid resume name (under 80 characters).")
+        elif not (current_vault_text or "").strip():
+            st.warning("Cannot create a resume profile with empty content.")
         else:
             resumes_vault[clean_new] = current_vault_text
             save_resumes(resumes_vault)
@@ -245,6 +258,8 @@ with st.expander("🛡️ Check Resume Formatting & Scanner Compatibility", expa
                     local_base_url=st.session_state.get("local_base_url"),
                     local_model_name=st.session_state.get("local_model_name"),
                 )
+                if not (polished_md or "").strip():
+                    raise RuntimeError("AI returned an empty resume; your existing resume was not modified.")
                 resumes_vault[selected_resume_name] = polished_md
                 save_resumes(resumes_vault)
                 st.session_state["resumes_vault"] = resumes_vault

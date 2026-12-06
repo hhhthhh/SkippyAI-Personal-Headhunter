@@ -106,7 +106,6 @@ fi
 
 # Suppress Streamlit email prompt cleanly
 export STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
-export LITELLM_DISABLE_REDACT_SECRETS=true
 export LITELLM_LOCAL_MODEL_COST_MAP=True
 mkdir -p "$HOME/.streamlit" 2>/dev/null || true
 if [ ! -f "$HOME/.streamlit/credentials.toml" ]; then

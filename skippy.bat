@@ -85,7 +85,6 @@ GOTO LaunchApp
 :LaunchApp
 :: Suppress Streamlit email prompt and usage telemetry cleanly
 set STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
-set LITELLM_DISABLE_REDACT_SECRETS=true
 set LITELLM_LOCAL_MODEL_COST_MAP=True
 
 :: Ensure template prompt files are initialized
