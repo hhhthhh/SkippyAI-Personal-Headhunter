@@ -387,7 +387,7 @@ def _set_sankey_page(target_page: int):
 def _make_status_updater(target_url: str, widget_key: str, tracker_key: str, role_name: str):
     def _handler():
         chosen = st.session_state.get(widget_key)
-        if chosen and target_url:
+        if chosen and target_url and chosen != st.session_state.get(tracker_key):
             db.update_job_field(target_url, "Application Status", chosen)
             st.session_state[tracker_key] = chosen
             st.session_state["_sankey_pending_toast"] = f"Updated {role_name} to {chosen}"
@@ -403,6 +403,7 @@ def _render_interactive_sankey_explorer(sankey_data: dict):
     Status mutations and deletions trigger a full app rerun so KPIs and chart counts refresh.
     """
     if st.session_state.pop("_sankey_needs_app_rerun", False):
+        st.session_state["_sankey_rendered_status_keys"] = set()
         st.rerun(scope="app")
 
     stage_keys = [k for k, _ in STAGE_ORDER]
@@ -480,6 +481,12 @@ def _render_interactive_sankey_explorer(sankey_data: dict):
         for k, lbl in STAGE_ORDER
     }
 
+    curr_stage_val = st.session_state.get("sankey_stage_filter_selection")
+    curr_stage_label = stage_labels.get(curr_stage_val, "")
+    if st.session_state.get("_sankey_last_stage_label") != curr_stage_label and curr_stage_val in stage_keys:
+        st.session_state["sankey_stage_filter_selection"] = curr_stage_val
+    st.session_state["_sankey_last_stage_label"] = curr_stage_label
+
     selected_stage_key = st.selectbox(
         "Select Stage to View:",
         options=stage_keys,
@@ -488,8 +495,10 @@ def _render_interactive_sankey_explorer(sankey_data: dict):
         on_change=_on_stage_dropdown_change,
     )
     selected_jobs = sankey_data.get(selected_stage_key, [])
+    prev_rendered_keys = set(st.session_state.get("_sankey_rendered_status_keys") or ())
 
     if not selected_jobs:
+        st.session_state["_sankey_rendered_status_keys"] = set()
         st.info("No postings currently in this stage.")
         return
 
@@ -528,6 +537,7 @@ def _render_interactive_sankey_explorer(sankey_data: dict):
 
     now = datetime.now()
     seen_keys = set()
+    rendered_keys: set[str] = set()
     for job in page_jobs:
         pos = job.get("Position") or "Untitled Role"
         comp = job.get("Company") or "Unknown Company"
@@ -550,14 +560,17 @@ def _render_interactive_sankey_explorer(sankey_data: dict):
         quick_adv_key = f"quick_adv_{safe_id}"
 
         # Synchronize session state with DB truth before rendering selectbox.
-        # Re-seed `select_key` whenever it was unmounted/cleared (e.g. after switching pages or stages).
-        if (
+        # Re-seed whenever unmounted or DB truth changed so frontend never falls back to index 0.
+        needs_seed = (
             select_key not in st.session_state
             or db_tracker_key not in st.session_state
             or st.session_state[db_tracker_key] != curr_status
-        ):
+            or select_key not in prev_rendered_keys
+        )
+        if needs_seed:
             st.session_state[select_key] = curr_status
             st.session_state[db_tracker_key] = curr_status
+        rendered_keys.add(select_key)
 
         is_advancable = curr_status in ("Applied", "Ghosted / Stale") or selected_stage_key in ("awaiting_response", "stale_ghosted")
 
@@ -598,18 +611,21 @@ def _render_interactive_sankey_explorer(sankey_data: dict):
                     if st.button("Heard back: Interview ➔", key=quick_adv_key, width="stretch", help="1-click advance to Interviewing"):
                         if url:
                             db.update_job_field(url, "Application Status", "Interviewing")
-                        st.session_state[select_key] = "Interviewing"
-                        st.session_state[db_tracker_key] = "Interviewing"
-                        st.toast(f"🎉 Moved {pos} to Interviewing!")
+                        st.session_state.pop(select_key, None)
+                        st.session_state.pop(db_tracker_key, None)
+                        st.session_state["_sankey_rendered_status_keys"] = set()
+                        st.session_state["_sankey_pending_toast"] = f"🎉 Moved {pos} to Interviewing!"
                         st.rerun(scope="app")
             with r4:
                 statuses = list(JOB_STATUS_OPTIONS)
                 if curr_status not in statuses:
                     statuses.append(curr_status)
 
+                default_idx = 0 if needs_seed else statuses.index(curr_status)
                 st.selectbox(
                     "Status",
                     options=statuses,
+                    index=default_idx,
                     key=select_key,
                     on_change=_make_status_updater(url, select_key, db_tracker_key, pos),
                     label_visibility="collapsed"
@@ -622,8 +638,13 @@ def _render_interactive_sankey_explorer(sankey_data: dict):
                             st.session_state.pop("active_job_url", None)
                         for col in db.DOC_COLUMNS:
                             st.session_state.pop(f"{col}_{url}", None)
+                    st.session_state.pop(select_key, None)
+                    st.session_state.pop(db_tracker_key, None)
+                    st.session_state["_sankey_rendered_status_keys"] = set()
                     st.toast(f"🗑️ Removed '{pos}' (marked as Seen).")
                     st.rerun(scope="app")
+
+    st.session_state["_sankey_rendered_status_keys"] = rendered_keys
 
 
 def render_sankey_section(history_data: list[dict]):
