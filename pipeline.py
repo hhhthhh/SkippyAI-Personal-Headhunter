@@ -52,9 +52,9 @@ class PipelineManager:
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
-        # Shared caps so stopping and restarting a batch never stacks >4 LLM calls or >3 LinkedIn scrapes
+        # Shared caps so stopping and restarting a batch never stacks >4 LLM calls or concurrent LinkedIn guest scrapes
         self._llm_semaphore = threading.Semaphore(4)
-        self._linkedin_scrape_semaphore = threading.Semaphore(3)
+        self._linkedin_scrape_semaphore = threading.Semaphore(1)
 
         # State attributes
         self.is_running: bool = False

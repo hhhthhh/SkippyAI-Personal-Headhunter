@@ -234,16 +234,76 @@ def is_safe_url(url: str, allow_unresolved: bool = False) -> bool:
         return False
 
 
+_LINKEDIN_RATE_LOCK = threading.Lock()
+_LINKEDIN_NEXT_ALLOWED_AT: float = 0.0
+LINKEDIN_MIN_INTERVAL_SECONDS: float = 1.8
+LINKEDIN_INTERVAL_JITTER_SECONDS: float = 0.9
+LINKEDIN_429_BASE_COOLDOWN_SECONDS: float = 8.0
+LINKEDIN_429_MAX_COOLDOWN_SECONDS: float = 45.0
+
+
+def reset_linkedin_rate_limit_state() -> None:
+    """Resets the shared LinkedIn guest rate-limiter state (primarily for tests)."""
+    global _LINKEDIN_NEXT_ALLOWED_AT
+    with _LINKEDIN_RATE_LOCK:
+        _LINKEDIN_NEXT_ALLOWED_AT = 0.0
+
+
+def _parse_retry_after_seconds(resp: Any) -> Optional[float]:
+    """Parses a numeric Retry-After header from an HTTP response, clamped to [2, 60] seconds."""
+    headers = getattr(resp, "headers", None)
+    if not headers or not hasattr(headers, "get"):
+        return None
+    raw = headers.get("Retry-After") or headers.get("retry-after")
+    if not raw:
+        return None
+    try:
+        secs = float(str(raw).strip())
+        if secs > 0:
+            return min(max(secs, 2.0), 60.0)
+    except (ValueError, TypeError):
+        pass
+    return None
+
+
+def _wait_for_linkedin_slot() -> None:
+    """Enforces a shared minimum cooldown + jitter between LinkedIn guest requests."""
+    global _LINKEDIN_NEXT_ALLOWED_AT
+    with _LINKEDIN_RATE_LOCK:
+        now = time.monotonic()
+        scheduled = max(now, _LINKEDIN_NEXT_ALLOWED_AT)
+        wait_s = scheduled - now
+        jitter = random.uniform(0.0, LINKEDIN_INTERVAL_JITTER_SECONDS)
+        _LINKEDIN_NEXT_ALLOWED_AT = scheduled + LINKEDIN_MIN_INTERVAL_SECONDS + jitter
+    if wait_s > 0:
+        time.sleep(wait_s)
+
+
+def _extend_linkedin_cooldown(cooldown_seconds: float) -> None:
+    """Pushes the shared LinkedIn cooldown window forward so all threads back off together."""
+    global _LINKEDIN_NEXT_ALLOWED_AT
+    with _LINKEDIN_RATE_LOCK:
+        target = time.monotonic() + max(0.0, float(cooldown_seconds))
+        if target > _LINKEDIN_NEXT_ALLOWED_AT:
+            _LINKEDIN_NEXT_ALLOWED_AT = target
+
+
 def _linkedin_guest_fetch(url: str, max_retries: int = 4) -> str:
-    """Fetches HTML from LinkedIn's public jobs-guest endpoints with connection pooling and exponential backoff on 429/5xx."""
+    """Fetches HTML from LinkedIn's public jobs-guest endpoints with shared cooldown pacing and 429/5xx backoff."""
     headers = {
-        "User-Agent": "Mozilla/5.0 (compatible; SkippyJobSearch/1.0)",
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/124.0.0.0 Safari/537.36"
+        ),
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
-        "X-Requested-With": "XMLHttpRequest",
+        "Referer": "https://www.linkedin.com/jobs/search/",
     }
-    delay = 0.5
+    rate_limit_delay = LINKEDIN_429_BASE_COOLDOWN_SECONDS
+    server_err_delay = 1.0
     for attempt in range(max_retries + 1):
+        _wait_for_linkedin_slot()
         resp = _http_get(url, headers=headers, timeout=(5, 12), stream=True)
         if resp.status_code == 404:
             if callable(getattr(resp, "close", None)):
@@ -251,13 +311,19 @@ def _linkedin_guest_fetch(url: str, max_retries: int = 4) -> str:
             return ""
         if resp.status_code == 429 or resp.status_code >= 500:
             status_code = resp.status_code
+            retry_after = _parse_retry_after_seconds(resp) if status_code == 429 else None
             if callable(getattr(resp, "close", None)):
                 resp.close()
+            if status_code == 429:
+                cooldown = (retry_after if retry_after is not None else rate_limit_delay) + random.uniform(0.5, 2.5)
+                _extend_linkedin_cooldown(cooldown)
+                rate_limit_delay = min(rate_limit_delay * 2, LINKEDIN_429_MAX_COOLDOWN_SECONDS)
+            else:
+                cooldown = server_err_delay + random.uniform(0.0, 0.5)
+                _extend_linkedin_cooldown(cooldown)
+                server_err_delay = min(server_err_delay * 2, 6.0)
             if attempt == max_retries:
                 raise RuntimeError(f"LinkedIn guest endpoint rate-limited or unavailable (HTTP {status_code}).")
-            jitter = random.uniform(0.0, 0.4)
-            time.sleep(delay + jitter)
-            delay = min(delay * 2, 6.0)
             continue
         resp.raise_for_status()
         return _read_bounded_text(resp, MAX_RESPONSE_BYTES)
