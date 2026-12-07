@@ -208,7 +208,7 @@ def parse_job_date(timestamp_str: str) -> date | None:
 
 
 def get_source(item: dict) -> str:
-    """Safely extracts the job acquisition channel (Scraper, LinkedIn, or Manual)."""
+    """Safely extracts the job acquisition channel (LinkedIn, Indeed, or Manual)."""
     src = item.get("Source")
     if pd.isna(src) or not src:
         return "Manual"
@@ -300,7 +300,7 @@ with st.container(border=True):
     with col_source:
         source_filter = st.selectbox(
             "Source Board:",
-            ["All Sources", "🕸️ Scraper", "🔗 LinkedIn", "💼 Indeed", "📝 Manual"],
+            ["All Sources", "🔗 LinkedIn", "💼 Indeed", "📝 Manual"],
             key="history_source_filter",
         )
     with col_fit:
@@ -327,9 +327,7 @@ if search_query:
         filtered_df["Matching Skills"].astype(str).str.lower().str.contains(search_query, regex=False)
     ]
 
-if source_filter == "🕸️ Scraper":
-    filtered_df = filtered_df[filtered_df["Clean_Source"] == "Scraper"]
-elif source_filter == "🔗 LinkedIn":
+if source_filter == "🔗 LinkedIn":
     filtered_df = filtered_df[filtered_df["Clean_Source"] == "LinkedIn"]
 elif source_filter == "💼 Indeed":
     filtered_df = filtered_df[filtered_df["Clean_Source"] == "Indeed"]
